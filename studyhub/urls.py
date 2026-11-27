@@ -80,9 +80,12 @@ urlpatterns = [
     path("api/", include(router.urls)),
 ]
 
-# Serve media in DEBUG with permission checks for sensitive files
-if settings.DEBUG:
-    # Protected media: materials/ and converted/ require owner or unlocked share
+# Serve media with permission checks.
+# On Vercel (read-only FS), files live in Postgres via DatabaseStorage; this
+# route makes them accessible.  Locally in DEBUG, Django's static() helper
+# would serve from MEDIA_ROOT but we use the same protected view for
+# consistency and security.
+if settings.DEBUG or getattr(settings, "ON_VERCEL", False):
     urlpatterns += [
         path("media/<path:path>", material_views.protected_media, name="protected-media"),
     ]

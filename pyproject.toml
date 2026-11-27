@@ -16,7 +16,8 @@ dependencies = [
 ]
 
 [tool.vercel.scripts]
+# Collect static assets and run database migrations during the Vercel build.
 # Use the direct (non-pooling) connection for schema changes when available;
 # the settings select DATABASE_URL/POSTGRES_URL at runtime. When neither URL is
 # injected, settings raise a clear error instead of building against SQLite.
-build = 'if [ -n "$DATABASE_URL_UNPOOLED" ]; then DATABASE_URL="$DATABASE_URL_UNPOOLED" python manage.py migrate --noinput; elif [ -n "$POSTGRES_URL_NON_POOLING" ]; then DATABASE_URL="$POSTGRES_URL_NON_POOLING" python manage.py migrate --noinput; elif [ -n "$POSTGRES_URL" ]; then DATABASE_URL="$POSTGRES_URL" python manage.py migrate --noinput; else python manage.py migrate --noinput; fi'
+build = 'python manage.py collectstatic --noinput && if [ -n "$DATABASE_URL_UNPOOLED" ]; then DATABASE_URL="$DATABASE_URL_UNPOOLED" python manage.py migrate --noinput; elif [ -n "$POSTGRES_URL_NON_POOLING" ]; then DATABASE_URL="$POSTGRES_URL_NON_POOLING" python manage.py migrate --noinput; elif [ -n "$POSTGRES_URL" ]; then DATABASE_URL="$POSTGRES_URL" python manage.py migrate --noinput; else python manage.py migrate --noinput; fi'

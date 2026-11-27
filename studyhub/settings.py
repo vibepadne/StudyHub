@@ -24,17 +24,36 @@ dotenv.load_dotenv(BASE_DIR / ".env")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.0-flash")
 
+ON_VERCEL = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
+
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.0/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = "django-insecure-f+9sb^enu49wf%qt7*+qsy-t#%8g0+#8kx169=tc$!k=7^@u#r"
+SECRET_KEY = os.environ.get(
+    "DJANGO_SECRET_KEY",
+    "django-insecure-f+9sb^enu49wf%qt7*+qsy-t#%8g0+#8kx169=tc$!k=7^@u#r",
+)
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = os.environ.get("DEBUG", "true").lower() in ("true", "1", "yes") and not ON_VERCEL
 
 ALLOWED_HOSTS = ["*"]
+
+# Trust Vercel preview/production origins for CSRF validation.
+CSRF_TRUSTED_ORIGINS = [
+    host if host.startswith(("http://", "https://")) else f"https://{host}"
+    for host in [
+        os.environ.get("VERCEL_PROJECT_PRODUCTION_URL", ""),
+        os.environ.get("VERCEL_BRANCH_URL", ""),
+        os.environ.get("VERCEL_URL", ""),
+        os.environ.get("CSRF_TRUSTED_ORIGIN", ""),
+    ]
+    if host
+]
+if ON_VERCEL:
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 
 # Application definition
@@ -98,8 +117,6 @@ DATABASE_URL = (
     or os.environ.get("DATABASE_URL_UNPOOLED")
     or os.environ.get("POSTGRES_URL_NON_POOLING")
 )
-
-ON_VERCEL = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
 
 if DATABASE_URL:
     import dj_database_url

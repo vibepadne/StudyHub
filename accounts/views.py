@@ -60,13 +60,17 @@ def health(request):
     connected database.
     """
     db = settings.DATABASES["default"]
+    storages = getattr(settings, "STORAGES", {})
+    storage_backend = storages.get("default", {}).get(
+        "BACKEND", "django.core.files.storage.FileSystemStorage"
+    )
     return JsonResponse(
         {
             "ok": True,
             "build": "2026-11-17-db-storage",
             "database_engine": db.get("ENGINE"),
             "database_host": db.get("HOST", ""),
-            "storage_backend": settings.STORAGES["default"]["BACKEND"],
+            "storage_backend": storage_backend,
             "database_url_detected": bool(
                 os.environ.get("DATABASE_URL")
                 or os.environ.get("POSTGRES_URL")
