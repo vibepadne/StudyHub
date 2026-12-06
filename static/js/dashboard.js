@@ -1,5 +1,10 @@
 const API = "/api";
 const CSRF = window.CSRF_TOKEN;
+// Server-provided upload ceiling (settings.MAX_UPLOAD_BYTES). On Vercel the
+// platform rejects bodies over 4.5 MB before Django runs, so oversize files
+// are refused here with a readable message instead of a cryptic edge 413.
+const MAX_UPLOAD_BYTES = Number(window.MAX_UPLOAD_BYTES || 0) || 50 * 1024 * 1024;
+const MAX_UPLOAD_MB = Math.max(1, Math.round(MAX_UPLOAD_BYTES / (1024 * 1024)));
 
 const state = {
   subjects: [],
@@ -129,6 +134,20 @@ function getCookie(name) {
   return CSRF;
 }
 
+function flattenApiError(data) {
+  if (data == null) return "";
+  if (typeof data === "string") return data;
+  if (typeof data !== "object") return String(data);
+  if (data.detail) return String(data.detail);
+  if (data.error) return String(data.error);
+  const parts = [];
+  Object.entries(data).forEach(([key, value]) => {
+    const text = Array.isArray(value) ? value.join(" ") : String(value);
+    if (text) parts.push(key === "non_field_errors" ? text : `${key}: ${text}`);
+  });
+  return parts.join(" · ") || JSON.stringify(data);
+}
+
 async function api(url, options = {}) {
   const opts = {
     headers: { "X-CSRFToken": getCookie("csrftoken") },
@@ -136,15 +155,23 @@ async function api(url, options = {}) {
     ...options,
   };
   const res = await fetch(url, opts);
-  if (!res.ok) {
-    let detail = res.statusText;
-    try {
-      const data = await res.json();
-      detail = typeof data === "object" ? JSON.stringify(data) : String(data);
-    } catch (e) {}
-    throw new Error(detail);
-  }
   if (res.status === 204) return null;
+  if (!res.ok) {
+    let detail = "";
+    try {
+      detail = flattenApiError(await res.json());
+    } catch (e) {}
+    // Platform-level failures (Vercel edge/function) arrive as HTML, so
+    // translate the statuses users actually hit into actionable text.
+    if (res.status === 413) {
+      detail = `File too large for the server (max ${MAX_UPLOAD_MB} MB${detail ? ` — ${detail}` : ""}). Compress it or split it into smaller files.`;
+    } else if (res.status === 504 || res.status === 502) {
+      detail = `The server took too long to respond. Your file may already have uploaded — check the topic list, or try again with a smaller file.`;
+    } else if (res.status === 429) {
+      detail = "Too many requests — wait a moment and try again.";
+    }
+    throw new Error(detail || res.statusText || `Request failed (${res.status})`);
+  }
   return res.json();
 }
 
@@ -484,7 +511,17 @@ async function loadTopics(subjectId) {
     return;
   }
 
-  for (const topic of topics) {
+  // Fetch every topic's materials in parallel: doing it one topic at a
+  // time inside the render loop left the list blank/flickering for
+  // seconds on slow (e.g. Vercel cold-start) responses.
+  const materialsByTopic = await Promise.all(
+    topics.map((t) =>
+      api(`${API}/materials/?topic=${t.id}`).catch(() => [])
+    )
+  );
+
+  for (let topicIndex = 0; topicIndex < topics.length; topicIndex++) {
+    const topic = topics[topicIndex];
     const node = document.getElementById("tpl-topic").content.cloneNode(true);
     const topicCard = node.querySelector(".topic-card");
     topicCard.dataset.topicId = topic.id;
@@ -517,7 +554,7 @@ async function loadTopics(subjectId) {
     const topicViewer = node.querySelector(".topic-viewer");
     if (topicViewer) topicViewer.href = `/viewer/topic/${topic.id}/`;
     const ul = node.querySelector(".material-list");
-    const materials = await api(`${API}/materials/?topic=${topic.id}`);
+    const materials = materialsByTopic[topicIndex] || [];
     if (!materials.length) {
       ul.innerHTML = '<li class="muted">No files uploaded yet.</li>';
     }
@@ -607,72 +644,133 @@ async function addTopic(e) {
   }
 }
 
+// Build the real material row for an uploaded file (same markup/handlers
+// loadTopics uses), so a finished upload can swap its placeholder in place
+// instead of reloading — and flicker/jump — the whole topics list.
+function materialListItem(m, topicId, topicCard) {
+  const li = document.createElement("li");
+  li.innerHTML = `
+    <label class="bubble-material-check" title="Select document for Bubble Share"><input type="checkbox" class="bubble-material-select" aria-label="Select document"></label>
+    <a href="/viewer/topic/${topicId}/?material=${m.id}"><span class="file-chip">${esc(m.file_type)}</span> ${esc(m.title)}</a>`;
+  const materialSelect = li.querySelector(".bubble-material-select");
+  materialSelect.dataset.materialId = m.id;
+  materialSelect.dataset.topicId = topicId;
+  materialSelect.dataset.subjectId = m.subject_id || "";
+  materialSelect.checked = getBubbleSelection().materials.includes(m.id);
+  materialSelect.addEventListener("click", (event) => event.stopPropagation());
+  materialSelect.addEventListener("change", () => {
+    const selection = getBubbleSelection();
+    if (materialSelect.checked) {
+      setBubbleSelection({ topics: selection.topics, materials: [...selection.materials, m.id] });
+    } else {
+      setBubbleSelection({ topics: selection.topics, materials: selection.materials.filter((id) => id !== m.id) });
+    }
+    const topicSelect = topicCard?.querySelector(".bubble-topic-select");
+    if (topicCard && topicSelect) {
+      const topicMats = Array.from(topicCard.querySelectorAll(".bubble-material-select"));
+      const allChecked = topicMats.every((cb) => cb.checked);
+      const someChecked = topicMats.some((cb) => cb.checked);
+      topicSelect.checked = allChecked;
+      topicSelect.indeterminate = !allChecked && someChecked;
+    }
+    syncDashboardCheckboxes();
+  });
+  return li;
+}
+
 async function uploadMaterial(e, topicId) {
   e.preventDefault();
   const form = e.target;
   const fileInput = form.querySelector('input[type="file"]');
   const files = Array.from(fileInput?.files || []);
   if (!files.length) return;
-  rememberTopic(state.currentSubject.id, topicId);
+  if (state.currentSubject) rememberTopic(state.currentSubject.id, topicId);
   const title = form.querySelector('input[name="title"]')?.value.trim() || "";
   const btn = form.querySelector('button[type="submit"]');
   const origText = btn.textContent;
-  // ── Instant optimistic UI: show queued state on Enter instantly ──────
-  const ul = form.closest(".topic-card")?.querySelector(".material-list") || document.querySelector(`.topic-card[data-topic-id="${topicId}"] .material-list`);
-  const placeholders = [];
-  if (ul) {
-    // Remove empty placeholder if present
-    const empty = ul.querySelector(".muted");
-    if (empty && empty.textContent.includes("No files")) empty.remove();
-    files.forEach((file) => {
-      const li = document.createElement("li");
-      li.className = "optimistic-item";
-      li.innerHTML = `<label class="bubble-material-check"><input type="checkbox" disabled></label><a href="#"><span class="file-chip">…</span> ${esc(file.name)} <span class="badge badge-optimistic">Queued ✓</span></a>`;
-      ul.appendChild(li);
-      placeholders.push(li);
-    });
-  }
-  form.reset();
-  btn.disabled = true;
-  btn.textContent = files.length === 1 ? "Queued ✓" : `Queued ${files.length} ✓`;
-  showInstantToast(files.length === 1 ? `“${files[0].name}” queued — uploading in background` : `${files.length} files queued — uploading in background`);
-  // Re-enable quickly so user can queue more; background continues
-  setTimeout(() => { btn.disabled = false; btn.textContent = origText; }, 700);
+  const topicCard = form.closest(".topic-card") || document.querySelector(`.topic-card[data-topic-id="${topicId}"]`);
+  const ul = topicCard?.querySelector(".material-list");
+  const countBadge = topicCard?.querySelector(".topic-count");
 
-  // ── Background upload (non-blocking) ─────────────────────────────────
+  // Optimistic rows appear instantly; files that can never upload
+  // (empty/oversize for this deployment) are marked now, not after a
+  // doomed round-trip to the platform edge.
+  const queue = [];
+  files.forEach((file) => {
+    const li = document.createElement("li");
+    li.className = "optimistic-item";
+    let badge = "Queued ✓";
+    let problem = "";
+    if (!file.size) {
+      badge = "Empty file";
+      problem = "The file is empty.";
+    } else if (file.size > MAX_UPLOAD_BYTES) {
+      badge = "Too large";
+      problem = `“${file.name}” is ${(file.size / (1024 * 1024)).toFixed(1)} MB — the limit here is ${MAX_UPLOAD_MB} MB. Compress it or split it into smaller files.`;
+    }
+    li.innerHTML = `<label class="bubble-material-check"><input type="checkbox" disabled></label><a href="#"><span class="file-chip">…</span> ${esc(file.name)} <span class="badge badge-optimistic">${badge}</span></a>`;
+    if (problem) {
+      li.classList.add("optimistic-failed");
+      li.title = problem;
+    }
+    if (ul) {
+      const empty = ul.querySelector(".muted");
+      if (empty && empty.textContent.includes("No files")) empty.remove();
+      ul.appendChild(li);
+    }
+    if (problem) {
+      showInstantToast(problem, "error");
+    } else {
+      queue.push({ file, li });
+    }
+  });
+
+  form.reset();
+  if (!queue.length) return;
+
+  // Keep the button disabled until this batch finishes (previously it was
+  // re-enabled after 700ms mid-flight, inviting duplicate submits), and
+  // update the row in place on success — no loadTopics() reload, so there
+  // is no list-wide refresh/flicker or scroll jump while uploading.
+  btn.disabled = true;
   let uploaded = 0;
-  const bg = async () => {
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      const li = placeholders[i];
-      if (li) li.querySelector(".badge-optimistic").textContent = "Uploading…";
-      try {
-        const fd = new FormData();
-        fd.append("file", file, file.name);
-        fd.append("topic", topicId);
-        if (title && files.length === 1) fd.append("title", title);
-        await api(`${API}/materials/`, { method: "POST", body: fd });
-        uploaded += 1;
-        if (li) {
-          li.querySelector(".badge-optimistic").textContent = "Done ✓";
-          li.classList.add("optimistic-done");
-        }
-      } catch (err) {
-        if (li) {
-          li.querySelector(".badge-optimistic").textContent = "Failed";
-          li.classList.add("optimistic-failed");
-          li.title = err.message;
-        }
-        // Keep placeholder but mark failed; don't alert blocking
-        showInstantToast(`Upload failed for “${file.name}”: ${err.message}`, "error");
+  let attempted = 0;
+  for (const { file, li } of queue) {
+    attempted += 1;
+    btn.textContent = queue.length === 1 ? "Uploading…" : `Uploading ${attempted}/${queue.length}…`;
+    const badge = li.querySelector(".badge-optimistic");
+    if (badge) badge.textContent = "Uploading…";
+    try {
+      const fd = new FormData();
+      fd.append("file", file, file.name);
+      fd.append("topic", topicId);
+      if (title && files.length === 1) fd.append("title", title);
+      const created = await api(`${API}/materials/`, { method: "POST", body: fd });
+      uploaded += 1;
+      if (created && created.id && li.parentNode) {
+        li.replaceWith(materialListItem(created, topicId, topicCard));
+      } else if (badge) {
+        badge.textContent = "Done ✓";
+        li.classList.add("optimistic-done");
       }
+      if (countBadge) {
+        const match = countBadge.textContent.match(/\d+/);
+        const next = (match ? parseInt(match[0], 10) : uploaded - 1) + 1;
+        countBadge.textContent = `${next} file${next === 1 ? "" : "s"}`;
+      }
+    } catch (err) {
+      if (badge) badge.textContent = "Failed";
+      li.classList.add("optimistic-failed");
+      li.title = err.message;
+      showInstantToast(`Upload failed for “${file.name}”: ${err.message}`, "error");
     }
-    if (uploaded) {
-      try { await loadTopics(state.currentSubject.id); } catch (e) {}
-      if (uploaded === files.length) showInstantToast(uploaded === 1 ? "File uploaded ✓" : `${uploaded} files uploaded ✓`);
-    }
-  };
-  bg();
+  }
+  btn.disabled = false;
+  btn.textContent = origText;
+  syncDashboardCheckboxes();
+  if (uploaded === queue.length && uploaded) {
+    showInstantToast(uploaded === 1 ? "File uploaded ✓" : `${uploaded} files uploaded ✓`);
+  }
 }
 
 /* ---------- Wire up ---------- */

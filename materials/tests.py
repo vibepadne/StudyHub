@@ -1444,3 +1444,140 @@ class DatabaseStorageTests(TestCase):
         stranger = User.objects.create_user("dbstranger", password="test12345")
         self.assertEqual(self._serve(material, stranger).status_code, 404)
         self.assertEqual(self._serve(material, owner).status_code, 200)
+
+
+@override_settings(MEDIA_ROOT=TEMP_MEDIA)
+class UploadValidationTests(TestCase):
+    """Uploads are validated before they reach storage (Vercel-safe)."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("uploader", password="test12345")
+        self.subject = Subject.objects.create(
+            owner=self.user, name="Uploads", class_level="G1"
+        )
+        self.topic = Topic.objects.create(subject=self.subject, name="T")
+        self.client.force_login(self.user)
+
+    def _post(self, name, content, **extra):
+        data = {
+            "file": SimpleUploadedFile(name, content),
+            "topic": self.topic.pk,
+        }
+        data.update(extra)
+        return self.client.post(reverse("material-list"), data)
+
+    @override_settings(MAX_UPLOAD_BYTES=1024)
+    def test_oversized_upload_rejected_with_readable_message(self):
+        response = self._post("big.txt", b"x" * 2048)
+        self.assertEqual(response.status_code, 400, response.content[:300])
+        self.assertIn(b"too large", response.content.lower())
+        self.assertEqual(Material.objects.count(), 0)
+
+    def test_empty_upload_rejected(self):
+        response = self._post("empty.txt", b"")
+        self.assertEqual(response.status_code, 400)
+
+    def test_unsupported_extension_rejected(self):
+        response = self._post("evil.exe", b"MZ")
+        self.assertEqual(response.status_code, 400, response.content[:300])
+        self.assertIn(b"Unsupported", response.content)
+        self.assertEqual(Material.objects.count(), 0)
+
+    def test_indexing_failure_does_not_break_upload(self):
+        # Indexing runs from a post_save signal inside the upload request;
+        # on Vercel a failure there used to turn a saved file into a 500.
+        with patch(
+            "materials.signals.MaterialTextIndex.objects.update_or_create",
+            side_effect=RuntimeError("db down"),
+        ):
+            response = self._post("notes.txt", b"hello")
+        self.assertEqual(response.status_code, 201, response.content[:300])
+        self.assertEqual(Material.objects.count(), 1)
+
+    @override_settings(MAX_UPLOAD_BYTES=12345)
+    def test_dashboard_exposes_upload_limit_to_js(self):
+        response = self.client.get(reverse("dashboard"))
+        self.assertContains(response, "window.MAX_UPLOAD_BYTES")
+        self.assertContains(response, "12345")
+
+    def test_viewer_lazy_loads_pdf_embeds(self):
+        material = Material.objects.create(
+            topic=self.topic,
+            owner=self.user,
+            title="Paper",
+            file=SimpleUploadedFile("paper.pdf", b"%PDF-1.4 fake"),
+            file_type="pdf",
+        )
+        response = self.client.get(reverse("subject-viewer", args=[self.subject.pk]))
+        self.assertEqual(response.status_code, 200)
+        content = response.content.decode()
+        self.assertIn('data-src="/media/', content)
+        self.assertIn('class="pdf-frame"', content)
+        self.assertEqual(material.file_type, "pdf")
+
+
+@override_settings(
+    STORAGES={
+        "default": {"BACKEND": "materials.storage.DatabaseStorage"},
+        "staticfiles": {
+            "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"
+        },
+    }
+)
+class ProtectedMediaServingTests(TestCase):
+    """Media is streamed with safe inline/attachment headers on Vercel."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("mediowner", password="test12345")
+        self.subject = Subject.objects.create(
+            owner=self.user, name="Media", class_level="G1"
+        )
+        self.topic = Topic.objects.create(subject=self.subject, name="T")
+
+    def _serve(self, material):
+        from django.test import RequestFactory
+
+        from .views import protected_media
+
+        request = RequestFactory().get(material.file.url)
+        request.user = self.user
+        return protected_media(request, material.file.name)
+
+    def test_pdf_served_inline_for_viewer_embed(self):
+        material = Material.objects.create(
+            topic=self.topic,
+            owner=self.user,
+            title="Doc",
+            file=SimpleUploadedFile("doc.pdf", b"%PDF-1.4 fake"),
+            file_type="pdf",
+        )
+        response = self._serve(material)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        self.assertIn("inline", response["Content-Disposition"])
+        self.assertEqual(response.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(b"".join(response.streaming_content), b"%PDF-1.4 fake")
+
+    def test_svg_forced_to_download_with_sandbox(self):
+        material = Material.objects.create(
+            topic=self.topic,
+            owner=self.user,
+            title="Pic",
+            file=SimpleUploadedFile(
+                "pic.svg", b'<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>'
+            ),
+            file_type="image",
+        )
+        response = self._serve(material)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("attachment", response["Content-Disposition"])
+        self.assertEqual(response.headers.get("Content-Security-Policy"), "sandbox")
+
+    def test_database_storage_url_quotes_filenames(self):
+        from materials.storage import DatabaseStorage
+
+        storage = DatabaseStorage()
+        url = storage.url("materials/user_1/subject_2/my file (final).pdf")
+        self.assertNotIn(" ", url)
+        self.assertIn("my%20file", url)
+        self.assertTrue(url.startswith("/media/"))

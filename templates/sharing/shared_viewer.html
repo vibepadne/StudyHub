@@ -60,11 +60,13 @@
             </div>
           </header>
           {% if material.file_type == "pdf" %}
-            <embed src="{{ material.file.url }}" type="application/pdf" class="pdf-frame">
+            <embed data-src="{{ material.file.url }}" type="application/pdf" class="pdf-frame">
+            <noscript><embed src="{{ material.file.url }}" type="application/pdf" class="pdf-frame"></noscript>
           {% elif material.converted_pdf %}
-            <embed src="{{ material.converted_pdf.url }}" type="application/pdf" class="pdf-frame">
+            <embed data-src="{{ material.converted_pdf.url }}" type="application/pdf" class="pdf-frame">
+            <noscript><embed src="{{ material.converted_pdf.url }}" type="application/pdf" class="pdf-frame"></noscript>
           {% elif material.file_type == "image" %}
-            <img src="{{ material.file.url }}" alt="{{ material.title }}" class="image-frame">
+            <img src="{{ material.file.url }}" alt="{{ material.title }}" class="image-frame" loading="lazy" decoding="async">
           {% elif material.file_type == "doc" and material.file.name|lower|slice:"-5:" == ".docx" %}
             <div class="docx-viewer" data-src="{{ material.file.url }}">
               <p class="muted center">Loading document…</p>
@@ -92,6 +94,6 @@
 
 {% block scripts %}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
-<script src="{% static 'js/viewer.js' %}?v=20"></script>
+<script src="{% static 'js/viewer.js' %}?v=21"></script>
 <script src="{% static 'js/ai_chat.js' %}?v=4"></script>
 {% endblock %}

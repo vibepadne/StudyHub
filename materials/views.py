@@ -1438,7 +1438,6 @@ def protected_media(request, path):
     - materials/ and converted/ require owner or unlocked share
     - other paths denied
     """
-    import io
     import mimetypes
 
     from django.core.files.storage import default_storage
@@ -1448,18 +1447,42 @@ def protected_media(request, path):
     if ".." in path or path.startswith("/"):
         raise Http404
 
+    def serve(stored_path):
+        """Stream a stored file without loading it wholly into memory.
+
+        The previous implementation read every byte into a BytesIO (on
+        Vercel that meant the Postgres blob was copied two/three times),
+        which made large PDFs time out or OOM the function. FileResponse
+        now streams the storage handle in chunks. Active content types
+        (SVG/HTML/…) are forced to download with a sandbox policy so an
+        uploaded file can never execute script in this origin; PDFs and
+        images are served inline so the viewer's <embed>/<img> can show
+        them.
+        """
+        if not default_storage.exists(stored_path):
+            raise Http404
+        ctype, _ = mimetypes.guess_type(stored_path)
+        ext = os.path.splitext(stored_path)[1].lower()
+        force_download = ext in {".svg", ".html", ".htm", ".xhtml", ".xml", ".js"}
+        response = FileResponse(
+            default_storage.open(stored_path, "rb"),
+            content_type=ctype or "application/octet-stream",
+            as_attachment=force_download,
+            filename=os.path.basename(stored_path),
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        # Storage names are unique per upload, so short private caching is
+        # safe and keeps repeated viewer/combined-viewer loads fast.
+        response.headers["Cache-Control"] = "private, max-age=300"
+        if force_download:
+            response.headers["Content-Security-Policy"] = "sandbox"
+        return response
+
     # Public avatars - allow any authenticated user; anon gets 404 to avoid enumeration
     # Actually avatars are shown in share lists (need to be visible to any logged-in user)
     if path.startswith("avatars/"):
         # Allow if user is authenticated or if fetching own avatar? For simplicity allow all
-        if not default_storage.exists(path):
-            raise Http404
-        ctype, _ = mimetypes.guess_type(path)
-        with default_storage.open(path, "rb") as stored:
-            return FileResponse(
-                io.BytesIO(stored.read()),
-                content_type=ctype or "application/octet-stream",
-            )
+        return serve(path)
 
     # For material files, enforce permission
     if path.startswith("materials/") or path.startswith("converted/"):
@@ -1492,15 +1515,7 @@ def protected_media(request, path):
             )
             if not has_access:
                 raise Http404
-        if not default_storage.exists(path):
-            raise Http404
-        ctype, _ = mimetypes.guess_type(path)
-        with default_storage.open(path, "rb") as stored:
-            # Security: prevent XSS for SVG etc. but allow pdf/image
-            return FileResponse(
-                io.BytesIO(stored.read()),
-                content_type=ctype or "application/octet-stream",
-            )
+        return serve(path)
 
     # For any other media path, deny (or serve only if authenticated and file exists - but be safe)
     raise Http404

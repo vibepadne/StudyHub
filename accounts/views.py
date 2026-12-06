@@ -67,7 +67,7 @@ def health(request):
     return JsonResponse(
         {
             "ok": True,
-            "build": "2026-11-17-db-storage",
+            "build": "2026-12-06-vercel-upload-viewer-fixes",
             "database_engine": db.get("ENGINE"),
             "database_host": db.get("HOST", ""),
             "storage_backend": storage_backend,
@@ -110,7 +110,14 @@ def dashboard(request, subject_id=None):
     return render(
         request,
         "dashboard.html",
-        {"class_levels": list(class_levels), "initial_subject_id": initial_subject_id, "subjects": subjects},
+        {
+            "class_levels": list(class_levels),
+            "initial_subject_id": initial_subject_id,
+            "subjects": subjects,
+            # Lets dashboard.js reject oversize files before uploading
+            # (on Vercel the 4.5 MB platform limit would otherwise 413).
+            "max_upload_bytes": getattr(settings, "MAX_UPLOAD_BYTES", 50 * 1024 * 1024),
+        },
     )
 
 

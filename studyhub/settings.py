@@ -54,6 +54,10 @@ CSRF_TRUSTED_ORIGINS = [
 ]
 if ON_VERCEL:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    # Vercel terminates TLS at the edge; the session/CSRF cookies must be
+    # marked Secure or browsers may drop/mis-handle them behind the proxy.
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
 
 
 # Application definition
@@ -216,6 +220,11 @@ REST_FRAMEWORK = {
     ],
 }
 
-DATA_UPLOAD_MAX_MEMORY_SIZE = 50 * 1024 * 1024
-FILE_UPLOAD_MAX_MEMORY_SIZE = 50 * 1024 * 1024
+# Vercel Functions reject request bodies over 4.5 MB at the edge, before
+# Django ever runs, so a 50 MB allowance only produced opaque 413s there.
+# Cap uploads below that platform limit on Vercel (the dashboard checks the
+# same value client-side and explains it); local development keeps 50 MB.
+MAX_UPLOAD_BYTES = 4_000_000 if ON_VERCEL else 50 * 1024 * 1024
+DATA_UPLOAD_MAX_MEMORY_SIZE = MAX_UPLOAD_BYTES
+FILE_UPLOAD_MAX_MEMORY_SIZE = MAX_UPLOAD_BYTES
 X_FRAME_OPTIONS = "SAMEORIGIN"

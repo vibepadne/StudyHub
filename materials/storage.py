@@ -5,6 +5,8 @@ filesystem is read-only, so uploads fail there. This backend stores each
 uploaded file as a BLOB row in the configured database instead.
 """
 
+from urllib.parse import quote
+
 from django.conf import settings
 from django.core.files.base import ContentFile
 from django.core.files.storage import Storage
@@ -39,12 +41,20 @@ class DatabaseStorage(Storage):
 
     def size(self, name):
         blob = StoredBlob.objects.filter(name=name).first()
-        return len(blob.content) if blob else 0
+        if blob is None:
+            return 0
+        # Use the recorded size instead of loading the whole blob into memory.
+        if blob.size:
+            return blob.size
+        return len(blob.content) if blob.content else 0
 
     def url(self, name):
         # Kept on the app's own /media/ route so the existing permission
         # checks in protected_media() still apply (important for shares).
-        return f"{settings.MEDIA_URL}{name}"
+        # Quote the name: user filenames routinely contain spaces, "#",
+        # parentheses or non-ASCII characters that would break the URL
+        # (and the viewer's <embed>/<img> src) if emitted raw.
+        return f"{settings.MEDIA_URL}{quote(name)}"
 
     def path(self, name):
         raise NotImplementedError(

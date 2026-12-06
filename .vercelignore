@@ -1,0 +1,12 @@
+.git
+.venv
+.vercel
+__pycache__
+*.pyc
+.env
+db.sqlite3
+media
+staticfiles
+tmp*
+pip-*
+_ui5

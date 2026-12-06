@@ -40,6 +40,10 @@ def convert_doc_to_pdf(material):
     """
     if material.converted_pdf:
         return material.converted_pdf
+    if os.name != "nt":
+        # MS Office COM automation only exists on Windows; fail fast on
+        # Linux/Vercel instead of paying an import attempt per material.
+        return None
 
     try:
         import win32com.client
@@ -87,6 +91,8 @@ def convert_ppt_to_pdf(material):
     """
     if material.converted_pdf:
         return material.converted_pdf
+    if os.name != "nt":
+        return None
 
     try:
         import win32com.client

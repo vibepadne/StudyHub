@@ -1,7 +1,38 @@
+// Lazy-load PDF embeds: a combined viewer can hold many documents, and
+// asking the browser to fetch/render every PDF up front made the whole
+// page blank/slow (browsers cap concurrent PDF viewers). Embeds now carry
+// data-src and only load when scrolled near; <noscript> keeps src.
+function loadEmbed(embed) {
+  if (embed && !embed.getAttribute("src") && embed.dataset.src) {
+    embed.setAttribute("src", embed.dataset.src);
+  }
+}
+(function lazyPdfEmbeds() {
+  const embeds = document.querySelectorAll("embed.pdf-frame[data-src]");
+  if (!embeds.length) return;
+  if (!("IntersectionObserver" in window)) {
+    embeds.forEach(loadEmbed);
+    return;
+  }
+  const io = new IntersectionObserver(
+    (entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          loadEmbed(entry.target);
+          io.unobserve(entry.target);
+        }
+      });
+    },
+    { rootMargin: "800px" }
+  );
+  embeds.forEach((embed) => io.observe(embed));
+})();
+
 document.querySelectorAll("[data-fullscreen]").forEach((btn) => {
   btn.addEventListener("click", () => {
     const embed = btn.closest(".material-block").querySelector("embed");
     if (!embed) return;
+    loadEmbed(embed);
     if (document.fullscreenElement) {
       document.exitFullscreen();
     } else if (embed.requestFullscreen) {
@@ -14,7 +45,8 @@ document.querySelectorAll("[data-fullscreen]").forEach((btn) => {
 
 document.querySelectorAll(".txt-viewer").forEach(async (el) => {
   try {
-    const res = await fetch(el.dataset.src);
+    const res = await fetch(el.dataset.src, { credentials: "same-origin" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     el.textContent = await res.text();
   } catch (e) {
     el.textContent = "Could not load file.";
@@ -28,7 +60,8 @@ document.querySelectorAll(".docx-viewer").forEach(async (el) => {
     return;
   }
   try {
-    const res = await fetch(el.dataset.src);
+    const res = await fetch(el.dataset.src, { credentials: "same-origin" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const arrayBuffer = await res.arrayBuffer();
     const result = await mammoth.convertToHtml({ arrayBuffer });
     el.innerHTML = result.value || "<p class='muted'>Empty document.</p>";
