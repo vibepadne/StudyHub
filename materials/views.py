@@ -7,7 +7,7 @@ import uuid
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
-from django.core.files.base import File
+from django.core.files.base import ContentFile, File
 from django.db.models import Count, Prefetch, Q
 from django.core.files.storage import default_storage
 from django.http import FileResponse, Http404, JsonResponse
@@ -34,6 +34,7 @@ from .models import (
 )
 from .serializers import MaterialSerializer, SubjectSerializer, TopicSerializer
 from .signals import index_material
+from .url_import import UrlImportError, fetch_remote_file
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +150,51 @@ class MaterialViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=["get"])
     def types(self, request):
         return Response([{"value": v, "label": l} for v, l in FILE_TYPE_CHOICES])
+
+    @action(detail=False, methods=["post"], url_path="from-url")
+    def from_url(self, request):
+        """Import a document from an http(s) link into one of my topics.
+
+        The server downloads the file (see url_import for the SSRF/size/
+        type protections), then stores and indexes it exactly like a
+        direct upload, so it behaves identically in viewers and sharing.
+        """
+        from django.conf import settings
+
+        url = str(request.data.get("url") or "").strip()
+        if not url:
+            return Response({"url": ["Paste a link first."]}, status=400)
+        raw_topic = request.data.get("topic")
+        if not str(raw_topic or "").isdigit():
+            return Response({"topic": ["Choose a topic to import into."]}, status=400)
+        topic = get_object_or_404(
+            Topic.objects.select_related("subject"),
+            pk=int(raw_topic),
+            subject__owner=request.user,
+        )
+        title = str(request.data.get("title") or "").strip()[:200]
+        limit = getattr(settings, "MAX_UPLOAD_BYTES", 50 * 1024 * 1024)
+        try:
+            filename, data, _content_type = fetch_remote_file(url, max_bytes=limit)
+        except UrlImportError as exc:
+            logger.info("URL import rejected for %s: %s", request.user.pk, exc)
+            return Response({"url": [str(exc)]}, status=400)
+
+        ext = os.path.splitext(filename)[1].lower()
+        file_type = EXTENSION_MAP.get(ext, "other")
+        material = Material(
+            topic=topic,
+            owner=request.user,
+            title=title or os.path.splitext(filename)[0],
+            file_type=file_type,
+        )
+        material.file.save(filename, ContentFile(data), save=False)
+        material.save()
+        if file_type == "doc":
+            convert_doc_to_pdf(material)
+        elif file_type == "slide":
+            convert_ppt_to_pdf(material)
+        return Response(MaterialSerializer(material).data, status=201)
 
 
 def _convert_pending(topics):

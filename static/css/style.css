@@ -451,6 +451,7 @@ body.viewer-page .page-viewport {
 .form-row { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
 .form-row input[type="text"],
 .form-row input[type="file"],
+.form-row input[type="url"],
 .form-row input[type="password"],
 .form-row select,
 .auth-card input:not([type="checkbox"]),
@@ -1126,6 +1127,8 @@ body.viewer-page .page-viewport {
   text-transform: uppercase;
 }
 .upload-form { border-top: 1px dashed color-mix(in srgb, var(--ink) 16%, transparent); padding-top: 0.9rem; }
+.url-upload-form { margin-top: 0.6rem; }
+.url-upload-form input[type="url"] { flex: 1 1 260px; min-width: 0; }
 .material-actions { display: flex; align-items: center; gap: 0.5rem; flex-shrink: 0; }
 
 /* ---------- Viewer ---------- */

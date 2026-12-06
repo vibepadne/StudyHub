@@ -118,6 +118,12 @@
       <input type="text" name="title" placeholder="Title (optional)" maxlength="200">
       <button type="submit" class="btn btn-primary btn-sm">Upload</button>
     </form>
+    <form class="url-upload-form form-row">
+      {% csrf_token %}
+      <input type="url" name="url" placeholder="Paste a file link — https://example.com/notes.pdf" inputmode="url" autocomplete="off">
+      <input type="text" name="title" placeholder="Title (optional)" maxlength="200">
+      <button type="submit" class="btn btn-ghost btn-sm">Import from link</button>
+    </form>
   </div>
 </template>
 {% endblock %}
@@ -128,5 +134,5 @@
   window.MAX_UPLOAD_BYTES = Number("{{ max_upload_bytes|default:'4000000' }}") || 4000000;
   window.INITIAL_SUBJECT_ID = {{ initial_subject_id|default:"null" }};
 </script>
-<script src="{% static 'js/dashboard.js' %}?v=28"></script>
+<script src="{% static 'js/dashboard.js' %}?v=29"></script>
 {% endblock %}

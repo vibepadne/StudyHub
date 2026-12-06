@@ -619,6 +619,10 @@ function buildTopicCard(topic, materials) {
 
   const uploadForm = node.querySelector(".upload-form");
   uploadForm.addEventListener("submit", (e) => uploadMaterial(e, topic.id));
+  const urlUploadForm = node.querySelector(".url-upload-form");
+  if (urlUploadForm) {
+    urlUploadForm.addEventListener("submit", (e) => uploadFromUrl(e, topic.id));
+  }
 
   return node;
 }
@@ -830,6 +834,82 @@ async function uploadMaterial(e, topicId) {
   syncDashboardCheckboxes();
   if (uploaded === queue.length && uploaded) {
     showInstantToast(uploaded === 1 ? "File uploaded ✓" : `${uploaded} files uploaded ✓`);
+  }
+}
+
+// Import a document from an http(s) link: the server downloads, validates
+// and stores it like a normal upload. Updates the row in place on success
+// (same no-reload behaviour as uploadMaterial); on failure the typed link
+// stays in the form so it can be corrected.
+async function uploadFromUrl(e, topicId) {
+  e.preventDefault();
+  const form = e.target;
+  const urlInput = form.querySelector('input[name="url"]');
+  const url = (urlInput?.value || "").trim();
+  if (!url) return;
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch (err) {
+    showInstantToast("That link doesn't look valid — paste a full http(s) link.", "error");
+    urlInput?.focus();
+    return;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    showInstantToast("Only http(s) links can be imported.", "error");
+    urlInput?.focus();
+    return;
+  }
+  if (state.currentSubject) rememberTopic(state.currentSubject.id, topicId);
+  const title = form.querySelector('input[name="title"]')?.value.trim() || "";
+  const btn = form.querySelector('button[type="submit"]');
+  const origText = btn.textContent;
+  const topicCard = form.closest(".topic-card") || document.querySelector(`.topic-card[data-topic-id="${topicId}"]`);
+  const ul = topicCard?.querySelector(".material-list");
+  const countBadge = topicCard?.querySelector(".topic-count");
+
+  let placeholder = null;
+  if (ul) {
+    const empty = ul.querySelector(".muted");
+    if (empty && empty.textContent.includes("No files")) empty.remove();
+    placeholder = document.createElement("li");
+    placeholder.className = "optimistic-item";
+    placeholder.innerHTML = `<label class="bubble-material-check"><input type="checkbox" disabled></label><a href="#"><span class="file-chip">…</span> ${esc(url)} <span class="badge badge-optimistic">Fetching…</span></a>`;
+    ul.appendChild(placeholder);
+  }
+  btn.disabled = true;
+  btn.textContent = "Fetching…";
+  showInstantToast("Fetching file from link — downloading on the server…");
+  try {
+    const fd = new FormData();
+    fd.append("url", url);
+    fd.append("topic", topicId);
+    if (title) fd.append("title", title);
+    const created = await api(`${API}/materials/from-url/`, { method: "POST", body: fd });
+    if (created && created.id && placeholder && placeholder.parentNode) {
+      placeholder.replaceWith(materialListItem(created, topicId, topicCard));
+    } else if (placeholder) {
+      placeholder.remove();
+    }
+    if (countBadge && created) {
+      const match = countBadge.textContent.match(/\d+/);
+      const next = (match ? parseInt(match[0], 10) : 0) + 1;
+      countBadge.textContent = `${next} file${next === 1 ? "" : "s"}`;
+    }
+    form.reset();
+    syncDashboardCheckboxes();
+    showInstantToast("File imported ✓");
+  } catch (err) {
+    if (placeholder) {
+      const badge = placeholder.querySelector(".badge-optimistic");
+      if (badge) badge.textContent = "Failed";
+      placeholder.classList.add("optimistic-failed");
+      placeholder.title = err.message;
+    }
+    showInstantToast(`Import failed: ${err.message}`, "error");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origText;
   }
 }
 

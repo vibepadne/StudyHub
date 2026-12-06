@@ -1729,3 +1729,194 @@ class ProtectedMediaServingTests(TestCase):
         self.assertNotIn(" ", url)
         self.assertIn("my%20file", url)
         self.assertTrue(url.startswith("/media/"))
+
+
+class _FakeImportResponse:
+    def __init__(self, status_code=200, body=b"", headers=None):
+        from requests.structures import CaseInsensitiveDict
+
+        self.status_code = status_code
+        self._body = body
+        self.headers = CaseInsensitiveDict(headers or {})
+
+    def iter_content(self, chunk_size=1):
+        for i in range(0, len(self._body), chunk_size):
+            yield self._body[i : i + chunk_size]
+
+    def close(self):
+        pass
+
+
+PDF_BODY = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF"
+
+
+@override_settings(MEDIA_ROOT=TEMP_MEDIA)
+class UrlImportTests(TestCase):
+    """Importing documents from internet links (safe server-side fetch)."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user("importowner", password="test12345")
+        self.subject = Subject.objects.create(
+            owner=self.owner, name="Imports", class_level="G1"
+        )
+        self.topic = Topic.objects.create(subject=self.subject, name="Links")
+        self.client.force_login(self.owner)
+
+    def _post(self, url, **extra):
+        data = {"url": url, "topic": self.topic.pk}
+        data.update(extra)
+        return self.client.post("/api/materials/from-url/", data)
+
+    def test_ip_blocker_unit(self):
+        from .url_import import _ip_is_blocked
+
+        for ip in ["127.0.0.1", "::1", "10.0.0.5", "192.168.1.20", "172.16.5.5", "169.254.169.254", "0.0.0.0"]:
+            self.assertTrue(_ip_is_blocked(ip), ip)
+        for ip in ["8.8.8.8", "1.1.1.1"]:
+            self.assertFalse(_ip_is_blocked(ip), ip)
+
+    def test_import_pdf_from_link_creates_material(self):
+        fake = _FakeImportResponse(body=PDF_BODY)
+        with patch("materials.url_import._validate_host", lambda host, scheme: None), patch(
+            "materials.url_import.requests.get", return_value=fake
+        ) as mock_get:
+            response = self._post("https://example.com/papers/waves.pdf")
+        self.assertEqual(response.status_code, 201, response.content[:300])
+        material = Material.objects.get()
+        self.assertEqual(material.title, "waves")
+        self.assertEqual(material.file_type, "pdf")
+        self.assertEqual(material.file.read(), PDF_BODY)
+        # Streamed, manual redirects (each hop re-validated).
+        self.assertTrue(mock_get.call_args.kwargs["stream"])
+        self.assertFalse(mock_get.call_args.kwargs["allow_redirects"])
+        # …and it shows up in the viewer like a normal upload.
+        viewer = self.client.get(reverse("subject-viewer", args=[self.subject.pk]))
+        self.assertContains(viewer, "waves")
+
+    def test_import_uses_content_type_when_url_has_no_extension(self):
+        fake = _FakeImportResponse(
+            body=PDF_BODY, headers={"Content-Type": "application/pdf"}
+        )
+        with patch("materials.url_import._validate_host", lambda host, scheme: None), patch(
+            "materials.url_import.requests.get", return_value=fake
+        ):
+            response = self._post("https://example.com/download?id=7")
+        self.assertEqual(response.status_code, 201, response.content[:300])
+        material = Material.objects.get()
+        self.assertTrue(material.file.name.endswith("download.pdf"))
+
+    def test_import_with_custom_title(self):
+        fake = _FakeImportResponse(body=PDF_BODY)
+        with patch("materials.url_import._validate_host", lambda host, scheme: None), patch(
+            "materials.url_import.requests.get", return_value=fake
+        ):
+            response = self._post("https://example.com/x.pdf", title="My Paper")
+        self.assertEqual(response.status_code, 201, response.content[:300])
+        self.assertEqual(Material.objects.get().title, "My Paper")
+
+    def test_private_local_and_bad_scheme_urls_blocked_without_fetch(self):
+        bad_urls = [
+            "http://127.0.0.1/report.pdf",
+            "http://localhost/report.pdf",
+            "http://[::1]/report.pdf",
+            "http://10.11.12.13/report.pdf",
+            "http://192.168.1.20/report.pdf",
+            "http://172.16.5.5/report.pdf",
+            "http://169.254.169.254/latest/meta-data",
+            "ftp://example.com/report.pdf",
+            "https://user:pass@example.com/report.pdf",
+        ]
+        with patch("materials.url_import.requests.get") as mock_get:
+            for url in bad_urls:
+                with self.subTest(url=url):
+                    response = self._post(url)
+                    self.assertEqual(response.status_code, 400, response.content[:200])
+        mock_get.assert_not_called()
+        self.assertEqual(Material.objects.count(), 0)
+
+    def test_redirect_to_private_host_blocked(self):
+        from .url_import import UrlImportError
+
+        def fake_validate(host, scheme):
+            if host in ("127.0.0.1", "localhost"):
+                raise UrlImportError("blocked private host")
+
+        redirect = _FakeImportResponse(
+            status_code=302, headers={"Location": "http://127.0.0.1/secret.pdf"}
+        )
+        with patch("materials.url_import._validate_host", side_effect=fake_validate), patch(
+            "materials.url_import.requests.get", return_value=redirect
+        ) as mock_get:
+            response = self._post("https://example.com/go")
+        self.assertEqual(response.status_code, 400, response.content[:200])
+        self.assertEqual(mock_get.call_count, 1)
+        self.assertEqual(Material.objects.count(), 0)
+
+    @override_settings(MAX_UPLOAD_BYTES=1024)
+    def test_oversized_download_rejected(self):
+        fake = _FakeImportResponse(body=b"%PDF-1.4\n" + b"x" * 3000)
+        with patch("materials.url_import._validate_host", lambda host, scheme: None), patch(
+            "materials.url_import.requests.get", return_value=fake
+        ):
+            response = self._post("https://example.com/big.pdf")
+        self.assertEqual(response.status_code, 400, response.content[:300])
+        self.assertIn(b"too large", response.content.lower())
+        self.assertEqual(Material.objects.count(), 0)
+
+    def test_unsupported_and_mismatched_content_rejected(self):
+        exe = _FakeImportResponse(body=b"MZ\x90\x00 binary")
+        with patch("materials.url_import._validate_host", lambda host, scheme: None), patch(
+            "materials.url_import.requests.get", return_value=exe
+        ):
+            response = self._post("https://example.com/evil.exe")
+        self.assertEqual(response.status_code, 400, response.content[:300])
+        self.assertIn(b"Unsupported", response.content)
+
+        html = _FakeImportResponse(body=b"<html><body>not found</body></html>")
+        with patch("materials.url_import._validate_host", lambda host, scheme: None), patch(
+            "materials.url_import.requests.get", return_value=html
+        ):
+            response = self._post("https://example.com/paper.pdf")
+        self.assertEqual(response.status_code, 400, response.content[:300])
+        self.assertIn(b"doesn't match", response.content)
+        self.assertEqual(Material.objects.count(), 0)
+
+    def test_http_error_and_timeout_are_friendly(self):
+        import requests as http_requests
+
+        forbidden = _FakeImportResponse(status_code=403, body=b"Forbidden")
+        with patch("materials.url_import._validate_host", lambda host, scheme: None), patch(
+            "materials.url_import.requests.get", return_value=forbidden
+        ):
+            response = self._post("https://example.com/papers/waves.pdf")
+        self.assertEqual(response.status_code, 400, response.content[:300])
+        self.assertIn(b"HTTP 403", response.content)
+
+        with patch("materials.url_import._validate_host", lambda host, scheme: None), patch(
+            "materials.url_import.requests.get",
+            side_effect=http_requests.exceptions.ConnectTimeout("slow"),
+        ):
+            response = self._post("https://example.com/papers/waves.pdf")
+        self.assertEqual(response.status_code, 400, response.content[:300])
+        self.assertIn(b"Could not download", response.content)
+        self.assertEqual(Material.objects.count(), 0)
+
+    def test_import_into_other_users_topic_is_404(self):
+        other = User.objects.create_user("importstranger", password="test12345")
+        self.client.force_login(other)
+        with patch("materials.url_import.requests.get") as mock_get:
+            response = self._post("https://example.com/papers/waves.pdf")
+        self.assertEqual(response.status_code, 404)
+        mock_get.assert_not_called()
+
+    def test_dashboard_has_url_import_form_and_js(self):
+        from django.conf import settings as dj_settings
+        from django.contrib.staticfiles import finders
+
+        template = (dj_settings.BASE_DIR / "templates" / "dashboard.html").read_text(encoding="utf-8")
+        self.assertIn("url-upload-form", template)
+        self.assertIn('name="url"', template)
+        with open(finders.find("js/dashboard.js"), encoding="utf-8") as handle:
+            js = handle.read()
+        self.assertIn("materials/from-url/", js)
+        self.assertIn("uploadFromUrl", js)
