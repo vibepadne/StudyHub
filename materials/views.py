@@ -388,8 +388,9 @@ def google_connect(request):
     if not google_configured():
         messages.error(
             request,
-            "Google Drive isn't configured on this server yet "
-            "(GOOGLE_DRIVE_CLIENT_ID / GOOGLE_DRIVE_CLIENT_SECRET).",
+            "Google Drive isn't configured on this server yet — set "
+            "GOOGLE_DRIVE_CLIENT_ID and GOOGLE_DRIVE_CLIENT_SECRET in .env "
+            "(see docs/google-drive-setup.md), restart the server, then try again.",
         )
         return redirect("profile")
     state = new_oauth_state()

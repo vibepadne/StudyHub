@@ -7,10 +7,9 @@
   <strong>Store your documents in Google Drive.</strong>
   <span class="muted"> Connect your account and StudyHub will keep your files in a
   <code>StudyHub/My Documents</code> folder in your Drive — nothing is stored on this server.</span>
-  {% if google_drive_configured %}
-    <a class="btn btn-primary btn-sm" href="{% url 'google-connect' %}?next=/dashboard/">Connect Google Drive</a>
-  {% else %}
-    <span class="badge">Google Drive isn't configured on this server yet</span>
+  <a class="btn btn-primary btn-sm" href="{% url 'google-connect' %}?next=/dashboard/">Connect Google Drive</a>
+  {% if not google_drive_configured %}
+    <span class="badge">Server setup needed: add the GOOGLE_DRIVE_* keys to .env (see docs/google-drive-setup.md), then restart</span>
   {% endif %}
 </div>
 {% endif %}

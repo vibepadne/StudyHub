@@ -70,13 +70,15 @@
         {% csrf_token %}
         <button type="submit" class="btn btn-danger">Disconnect Google Drive</button>
       </form>
-    {% elif google_drive_configured %}
+    {% else %}
       <p class="muted">Connect Google Drive to store your documents in your own account.
       StudyHub creates <code>StudyHub/My Documents</code> and <code>StudyHub/Shared</code> folders there.</p>
       <a class="btn btn-primary" href="{% url 'google-connect' %}">Connect Google Drive</a>
-    {% else %}
-      <p class="muted">Google Drive isn't configured on this server yet
-      (<code>GOOGLE_DRIVE_CLIENT_ID</code> / <code>GOOGLE_DRIVE_CLIENT_SECRET</code>).</p>
+      {% if not google_drive_configured %}
+      <p class="muted">Server setup needed first: add <code>GOOGLE_DRIVE_CLIENT_ID</code> and
+      <code>GOOGLE_DRIVE_CLIENT_SECRET</code> to the server's <code>.env</code>
+      (see <code>docs/google-drive-setup.md</code>), then restart the server.</p>
+      {% endif %}
     {% endif %}
   </section>
 

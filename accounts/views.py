@@ -120,6 +120,7 @@ def dashboard(request, subject_id=None):
             "google_drive_connected": hasattr(request.user, "cloud_account"),
             "google_drive_configured": bool(
                 getattr(settings, "GOOGLE_DRIVE_CLIENT_ID", "")
+                and getattr(settings, "GOOGLE_DRIVE_CLIENT_SECRET", "")
             ),
             "google_client_id": getattr(settings, "GOOGLE_DRIVE_CLIENT_ID", ""),
             "google_picker_api_key": getattr(settings, "GOOGLE_PICKER_API_KEY", ""),

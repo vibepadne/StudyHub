@@ -2346,6 +2346,25 @@ class GoogleDriveTests(TestCase):
         self.assertContains(viewer, "/stream/?kind=file")
         self.assertContains(viewer, "Wave notes")
 
+    def test_connect_option_visible_even_when_server_not_configured(self):
+        # Regression: the Connect button used to be hidden behind an
+        # "isn't configured" badge when GOOGLE_DRIVE_* env vars were unset,
+        # leaving users with no visible way to connect.
+        lonely = User.objects.create_user("gnoenv", password="test12345")
+        self.client.force_login(lonely)
+        with override_settings(
+            GOOGLE_DRIVE_CLIENT_ID="", GOOGLE_DRIVE_CLIENT_SECRET=""
+        ):
+            dashboard = self.client.get(reverse("dashboard"))
+            self.assertContains(dashboard, "Connect Google Drive")
+            self.assertContains(dashboard, "/integrations/google/connect/")
+            profile = self.client.get(reverse("profile"))
+            self.assertContains(profile, "Connect Google Drive")
+            self.assertContains(profile, "/integrations/google/connect/")
+            # Clicking through explains the missing server setup.
+            response = self.client.get(reverse("google-connect"))
+            self.assertRedirects(response, reverse("profile"))
+
     def test_migration_moves_local_file_to_drive(self):
         from .transfers import migrate_local_materials
 
