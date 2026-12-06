@@ -97,3 +97,52 @@ class AccountSecurityTests(TestCase):
     def test_change_password_get_redirects_to_profile(self):
         response = self.client.get(reverse("change-password"))
         self.assertRedirects(response, reverse("profile"))
+
+
+class NavbarUiTests(TestCase):
+    """Flash messages, navbar avatar and theme switch layout regressions."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("navuser", password="test12345")
+        self.client.force_login(self.user)
+
+    def _css(self):
+        from django.contrib.staticfiles import finders
+
+        with open(finders.find("css/ui-refresh.css"), encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_flash_message_is_compact_dismissible_markup(self):
+        # A real success flash (username change -> redirect -> profile).
+        response = self.client.post(
+            reverse("change-username"), {"username": "navuser2"}, follow=True
+        )
+        self.assertContains(response, "alert alert-success flash-message")
+        self.assertContains(response, "flash-message-text")
+        self.assertContains(response, "flash-close")
+        self.assertContains(response, "Username changed")
+
+    def test_viewer_flash_messages_are_fixed_toast_not_flex_item(self):
+        # On viewer pages the container is display:flex, so an in-flow
+        # alert stretched to full page height. The toast must be fixed.
+        css = self._css()
+        self.assertIn("body.viewer-page .flash-messages", css)
+        segment = css.split("body.viewer-page .flash-messages", 1)[1].split("}", 1)[0]
+        self.assertIn("position: fixed", segment)
+        self.assertIn("width: min(420px", segment)
+
+    def test_nav_avatar_photo_fills_the_circle(self):
+        css = self._css()
+        segment = css.split(".nav-avatar {", 1)[1].split("}", 1)[0]
+        self.assertIn("padding: 0", segment)
+        self.assertNotIn("padding: 2px", segment)
+        img_segment = css.split(".nav-avatar img", 1)[1].split("}", 1)[0]
+        self.assertIn("object-fit: cover", img_segment)
+        self.assertIn("width: 100%", img_segment)
+        self.assertIn("height: 100%", img_segment)
+
+    def test_theme_switch_buttons_are_pill_shaped(self):
+        css = self._css()
+        segment = css.split(".theme-opt {", 1)[1].split("}", 1)[0]
+        self.assertIn("border-radius: 999px", segment)
+        self.assertNotIn("border-radius: 6px", segment)
