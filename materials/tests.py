@@ -10,7 +10,7 @@ from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
 from . import ai
-from .models import CloudAccount, Material, SharedAccess, Subject, Topic
+from .models import CloudAccount, GoogleDriveAppConfig, Material, SharedAccess, Subject, Topic
 from .views import _collection_key, _group_anchor
 
 TEMP_MEDIA = tempfile.mkdtemp()
@@ -2364,6 +2364,61 @@ class GoogleDriveTests(TestCase):
             # Clicking through explains the missing server setup.
             response = self.client.get(reverse("google-connect"))
             self.assertRedirects(response, reverse("profile"))
+
+    def test_db_app_config_lets_any_user_connect(self):
+        # With credentials saved in the DB (admin setup page) and NO env
+        # vars, every user sees a working Connect option with the DB client.
+        config = GoogleDriveAppConfig.get_solo()
+        config.client_id = "db-client-id"
+        config.set_client_secret("db-secret")
+        config.picker_api_key = "db-picker-key"
+        config.save()
+        lonely = User.objects.create_user("ganyuser", password="test12345")
+        self.client.force_login(lonely)
+        with override_settings(
+            GOOGLE_DRIVE_CLIENT_ID="", GOOGLE_DRIVE_CLIENT_SECRET="",
+            GOOGLE_PICKER_API_KEY="",
+        ):
+            from .google_drive import google_configured
+
+            self.assertTrue(google_configured())
+            dashboard = self.client.get(reverse("dashboard"))
+            self.assertContains(dashboard, "GOOGLE_CLIENT_ID")
+            self.assertNotContains(dashboard, "Server setup needed")
+
+    def test_google_setup_page_is_staff_only_and_encrypts_secret(self):
+        admin = User.objects.create_superuser(
+            "gadmin", password="test12345"
+        )
+        self.client.force_login(self.receiver)
+        self.assertEqual(
+            self.client.get(reverse("google-setup")).status_code, 403
+        )
+        self.client.force_login(admin)
+        response = self.client.post(
+            reverse("google-setup"),
+            {
+                "client_id": "setup-client-id",
+                "client_secret": "setup-secret-value",
+                "picker_api_key": "setup-picker-key",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        config = GoogleDriveAppConfig.get_solo()
+        self.assertEqual(config.client_id, "setup-client-id")
+        self.assertNotIn("setup-secret-value", config.client_secret_encrypted)
+        self.assertEqual(config.get_client_secret(), "setup-secret-value")
+        # Blank secret on the next save keeps the stored one.
+        self.client.post(
+            reverse("google-setup"),
+            {
+                "client_id": "setup-client-id",
+                "client_secret": "",
+                "picker_api_key": "setup-picker-key",
+            },
+        )
+        config.refresh_from_db()
+        self.assertEqual(config.get_client_secret(), "setup-secret-value")
 
     def test_migration_moves_local_file_to_drive(self):
         from .transfers import migrate_local_materials

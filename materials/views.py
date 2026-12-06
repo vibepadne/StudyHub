@@ -41,6 +41,7 @@ from .models import (
     EXTENSION_MAP,
     FILE_TYPE_CHOICES,
     CloudAccount,
+    GoogleDriveAppConfig,
     Material,
     MaterialTextIndex,
     SharedAccess,
@@ -384,13 +385,59 @@ class MaterialViewSet(viewsets.ModelViewSet):
 
 
 @login_required
+def google_setup(request):
+    """Staff-only page to set the deployment's Google OAuth client.
+
+    One app-level OAuth client serves everybody — each user then connects
+    their OWN Google account with it. Stored in the DB (secret encrypted)
+    so production doesn't need env changes + redeploys; env vars remain a
+    fallback when no DB config is saved.
+    """
+    from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+
+    if not request.user.is_staff:
+        raise DjangoPermissionDenied("Only site admins can configure Google Drive.")
+    config = GoogleDriveAppConfig.get_solo()
+    redirect_uri = request.build_absolute_uri(reverse("google-callback"))
+    if request.method == "POST":
+        config.client_id = str(request.POST.get("client_id") or "").strip()
+        secret = str(request.POST.get("client_secret") or "").strip()
+        if secret:
+            config.set_client_secret(secret)
+        config.picker_api_key = str(request.POST.get("picker_api_key") or "").strip()
+        config.save()
+        # Cached access tokens were minted under the old client — drop them.
+        for account in CloudAccount.objects.all():
+            invalidate_access_token(account)
+        messages.success(
+            request,
+            "Google Drive configuration saved. Users can now connect their "
+            "own Google accounts from Profile → Google Drive. (If the client "
+            "changed, already-connected users may need to disconnect and "
+            "reconnect once.)",
+        )
+        return redirect("google-setup")
+    return render(
+        request,
+        "materials/google_setup.html",
+        {
+            "config": config,
+            "has_secret": bool(config.client_secret_encrypted),
+            "redirect_uri": redirect_uri,
+            "configured": google_configured(),
+        },
+    )
+
+
+@login_required
 def google_connect(request):
     if not google_configured():
         messages.error(
             request,
-            "Google Drive isn't configured on this server yet — set "
-            "GOOGLE_DRIVE_CLIENT_ID and GOOGLE_DRIVE_CLIENT_SECRET in .env "
-            "(see docs/google-drive-setup.md), restart the server, then try again.",
+            "Google Drive isn't configured on this server yet — an admin can "
+            "add the credentials at /integrations/google/setup/ (or set "
+            "GOOGLE_DRIVE_CLIENT_ID / GOOGLE_DRIVE_CLIENT_SECRET in .env; "
+            "see docs/google-drive-setup.md), then try again.",
         )
         return redirect("profile")
     state = new_oauth_state()

@@ -79,6 +79,43 @@ class Topic(models.Model):
         return self.name
 
 
+class GoogleDriveAppConfig(models.Model):
+    """The deployment's Google OAuth client (app-level, singleton pk=1).
+
+    Every user connects their OWN Google account with this one OAuth client;
+    refresh tokens are then stored per-user on CloudAccount. Configurable
+    from the staff setup page (/integrations/google/setup/) so production
+    deployments don't need env-var changes + restarts; env vars
+    (GOOGLE_DRIVE_CLIENT_ID/SECRET) still work as a fallback.
+    """
+
+    client_id = models.CharField(max_length=255, blank=True, default="")
+    client_secret_encrypted = models.TextField(blank=True, default="")
+    picker_api_key = models.CharField(max_length=255, blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["pk"]
+
+    def __str__(self):
+        return "Google Drive app configuration"
+
+    @classmethod
+    def get_solo(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+    def set_client_secret(self, raw_secret):
+        from .google_drive import encrypt_text
+
+        self.client_secret_encrypted = encrypt_text(raw_secret) if raw_secret else ""
+
+    def get_client_secret(self):
+        from .google_drive import decrypt_text
+
+        return decrypt_text(self.client_secret_encrypted)
+
+
 class CloudAccount(models.Model):
     """A user's connected Google Drive account.
 

@@ -85,11 +85,45 @@ def decrypt_text(encrypted):
         return ""
 
 
+def _app_config():
+    """DB-stored app OAuth config (set from the admin setup page), if any."""
+    try:
+        from .models import GoogleDriveAppConfig
+
+        return GoogleDriveAppConfig.objects.filter(pk=1).first()
+    except Exception:
+        # Table not migrated yet (or DB unavailable during startup checks).
+        return None
+
+
+def get_oauth_client_id():
+    config = _app_config()
+    if config is not None and config.client_id:
+        return config.client_id
+    return getattr(settings, "GOOGLE_DRIVE_CLIENT_ID", "")
+
+
+def get_oauth_client_secret():
+    config = _app_config()
+    if config is not None and config.client_secret_encrypted:
+        return config.get_client_secret()
+    return getattr(settings, "GOOGLE_DRIVE_CLIENT_SECRET", "")
+
+
+def get_picker_api_key():
+    config = _app_config()
+    if config is not None and config.picker_api_key:
+        return config.picker_api_key
+    return getattr(settings, "GOOGLE_PICKER_API_KEY", "")
+
+
 def google_configured():
-    return bool(
-        getattr(settings, "GOOGLE_DRIVE_CLIENT_ID", "")
-        and getattr(settings, "GOOGLE_DRIVE_CLIENT_SECRET", "")
-    )
+    """True when an app-level OAuth client is available (DB config or env).
+
+    This is the *app's* client — every user still connects their own Google
+    account with it and gets their own CloudAccount/folders.
+    """
+    return bool(get_oauth_client_id() and get_oauth_client_secret())
 
 
 # ── OAuth ─────────────────────────────────────────────────────────────────
@@ -99,7 +133,7 @@ def build_authorize_url(state, redirect_uri):
     from urllib.parse import urlencode
 
     params = {
-        "client_id": settings.GOOGLE_DRIVE_CLIENT_ID,
+        "client_id": get_oauth_client_id(),
         "redirect_uri": redirect_uri,
         "response_type": "code",
         "scope": SCOPES,
@@ -116,8 +150,8 @@ def exchange_code(code, redirect_uri):
         TOKEN_URL,
         data={
             "code": code,
-            "client_id": settings.GOOGLE_DRIVE_CLIENT_ID,
-            "client_secret": settings.GOOGLE_DRIVE_CLIENT_SECRET,
+            "client_id": get_oauth_client_id(),
+            "client_secret": get_oauth_client_secret(),
             "redirect_uri": redirect_uri,
             "grant_type": "authorization_code",
         },
@@ -168,8 +202,8 @@ def get_access_token_for_account(account, force_refresh=False):
     response = requests.post(
         TOKEN_URL,
         data={
-            "client_id": settings.GOOGLE_DRIVE_CLIENT_ID,
-            "client_secret": settings.GOOGLE_DRIVE_CLIENT_SECRET,
+            "client_id": get_oauth_client_id(),
+            "client_secret": get_oauth_client_secret(),
             "refresh_token": refresh_token,
             "grant_type": "refresh_token",
         },

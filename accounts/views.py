@@ -12,6 +12,11 @@ from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_GET, require_POST
 
+from materials.google_drive import (
+    get_oauth_client_id,
+    get_picker_api_key,
+    google_configured,
+)
 from materials.models import Material, Subject
 
 from .forms import ProfileForm, UsernameChangeForm
@@ -118,12 +123,9 @@ def dashboard(request, subject_id=None):
             # (on Vercel the 4.5 MB platform limit would otherwise 413).
             "max_upload_bytes": getattr(settings, "MAX_UPLOAD_BYTES", 50 * 1024 * 1024),
             "google_drive_connected": hasattr(request.user, "cloud_account"),
-            "google_drive_configured": bool(
-                getattr(settings, "GOOGLE_DRIVE_CLIENT_ID", "")
-                and getattr(settings, "GOOGLE_DRIVE_CLIENT_SECRET", "")
-            ),
-            "google_client_id": getattr(settings, "GOOGLE_DRIVE_CLIENT_ID", ""),
-            "google_picker_api_key": getattr(settings, "GOOGLE_PICKER_API_KEY", ""),
+            "google_drive_configured": google_configured(),
+            "google_client_id": get_oauth_client_id(),
+            "google_picker_api_key": get_picker_api_key(),
         },
     )
 
@@ -172,10 +174,7 @@ def _profile_context(request, profile_form=None, username_form=None, password_fo
         "username_form": username_form or UsernameChangeForm(instance=request.user),
         "password_form": password_form,
         "cloud_account": getattr(request.user, "cloud_account", None),
-        "google_drive_configured": bool(
-            getattr(settings, "GOOGLE_DRIVE_CLIENT_ID", "")
-            and getattr(settings, "GOOGLE_DRIVE_CLIENT_SECRET", "")
-        ),
+        "google_drive_configured": google_configured(),
         "local_material_count": local_material_count,
     }
 

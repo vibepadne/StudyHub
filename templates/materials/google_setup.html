@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}Google Drive setup — StudyHub{% endblock %}
+{% block content %}
+<div class="card">
+  <h1>Google Drive setup</h1>
+  <p class="muted">
+    This is the <strong>app-level</strong> Google OAuth client. Every user connects
+    their <strong>own</strong> Google account with it and stores documents in their
+    own Drive under <code>StudyHub/My Documents</code> and <code>StudyHub/Shared</code>.
+  </p>
+  {% if configured %}
+    <p><span class="badge">Configured</span> Users can connect from Profile → Google Drive.</p>
+  {% else %}
+    <p><span class="badge">Not configured yet</span> Paste the credentials below (or set the
+    <code>GOOGLE_DRIVE_*</code> env vars instead — DB values here take precedence).</p>
+  {% endif %}
+  <ol class="muted">
+    <li>In Google Cloud Console: create/select a project, enable the <strong>Google Drive API</strong> and <strong>Google Picker API</strong>.</li>
+    <li>OAuth consent screen: set it up (External), then click <strong>Publish app</strong> so <em>every</em> Google user can connect — not just test users.</li>
+    <li>Create a <strong>Web application</strong> OAuth client with this authorized redirect URI:</li>
+  </ol>
+  <p><code>{{ redirect_uri }}</code></p>
+  <form method="post" class="profile-form">
+    {% csrf_token %}
+    <label>OAuth client ID
+      <input type="text" name="client_id" value="{{ config.client_id }}" autocomplete="off" required>
+    </label>
+    <label>OAuth client secret
+      <input type="password" name="client_secret" value="" autocomplete="new-password"
+             placeholder="{% if has_secret %}Saved — leave blank to keep it{% else %}Paste the client secret{% endif %}">
+    </label>
+    <label>Picker API key
+      <input type="text" name="picker_api_key" value="{{ config.picker_api_key }}" autocomplete="off">
+    </label>
+    <button type="submit" class="btn btn-primary">Save Google configuration</button>
+  </form>
+  <p class="muted">Full walkthrough: <code>docs/google-drive-setup.md</code>. Changing the
+  client ID/secret means already-connected users may need to disconnect and reconnect once.</p>
+  <a href="{% url 'profile' %}" class="back-link">&larr; Back to profile</a>
+</div>
+{% endblock %}

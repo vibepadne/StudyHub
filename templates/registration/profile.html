@@ -75,9 +75,10 @@
       StudyHub creates <code>StudyHub/My Documents</code> and <code>StudyHub/Shared</code> folders there.</p>
       <a class="btn btn-primary" href="{% url 'google-connect' %}">Connect Google Drive</a>
       {% if not google_drive_configured %}
-      <p class="muted">Server setup needed first: add <code>GOOGLE_DRIVE_CLIENT_ID</code> and
-      <code>GOOGLE_DRIVE_CLIENT_SECRET</code> to the server's <code>.env</code>
-      (see <code>docs/google-drive-setup.md</code>), then restart the server.</p>
+      <p class="muted">Server setup needed first: an admin must add the Google OAuth
+      credentials (site admins: <a href="{% url 'google-setup' %}">Google Drive setup</a>) —
+      or set <code>GOOGLE_DRIVE_CLIENT_ID</code> / <code>GOOGLE_DRIVE_CLIENT_SECRET</code>
+      in the server's <code>.env</code> (see <code>docs/google-drive-setup.md</code>).</p>
       {% endif %}
     {% endif %}
   </section>

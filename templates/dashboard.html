@@ -9,7 +9,7 @@
   <code>StudyHub/My Documents</code> folder in your Drive — nothing is stored on this server.</span>
   <a class="btn btn-primary btn-sm" href="{% url 'google-connect' %}?next=/dashboard/">Connect Google Drive</a>
   {% if not google_drive_configured %}
-    <span class="badge">Server setup needed: add the GOOGLE_DRIVE_* keys to .env (see docs/google-drive-setup.md), then restart</span>
+    <span class="badge">Server setup needed: an admin must add Google credentials{% if user.is_staff %} — <a href="{% url 'google-setup' %}">open Google Drive setup</a>{% endif %}</span>
   {% endif %}
 </div>
 {% endif %}

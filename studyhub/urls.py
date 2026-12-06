@@ -48,6 +48,7 @@ urlpatterns = [
     path("share/bubble/", material_views.bubble_share, name="bubble-share"),
 
     # ── Google Drive (cloud document storage) ───────────────────────────────
+    path("integrations/google/setup/", material_views.google_setup, name="google-setup"),
     path("integrations/google/connect/", material_views.google_connect, name="google-connect"),
     path("integrations/google/callback/", material_views.google_callback, name="google-callback"),
     path("integrations/google/disconnect/", material_views.google_disconnect, name="google-disconnect"),
