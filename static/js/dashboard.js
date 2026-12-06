@@ -628,31 +628,58 @@ function buildTopicCard(topic, materials) {
 }
 
 async function loadTopics(subjectId) {
-  const allTopics = await api(`${API}/topics/`);
-  const topics = allTopics.filter((t) => t.subject === subjectId);
   const list = document.getElementById("topics-list");
-  list.innerHTML = "";
+  // Token guard: if the user opens another subject (or goes back) while
+  // this load is still in flight on a slow connection, the stale response
+  // must not overwrite the newer subject's topics (visible flash/glitch).
+  const requestId = (state.topicsRequestId = (state.topicsRequestId || 0) + 1);
+  // Show a stable loading state immediately and keep it until ALL data is
+  // ready, then swap everything in ONE paint (replaceChildren). The old
+  // flow cleared the list, waited, appended cards one by one and finally
+  // auto-scrolled to a remembered topic — blank panel, flicker, jump.
+  list.setAttribute("aria-busy", "true");
+  list.innerHTML =
+    '<div class="card empty-state topics-loading" role="status">Loading topics…</div>';
+  try {
+    const allTopics = await api(`${API}/topics/`);
+    if (requestId !== state.topicsRequestId) return;
+    const topics = allTopics.filter((t) => t.subject === subjectId);
 
-  if (!topics.length) {
-    list.innerHTML =
-      '<div class="card empty-state">No topics yet. Add one above, then upload your files into it.</div>';
-    return;
+    if (!topics.length) {
+      list.innerHTML =
+        '<div class="card empty-state">No topics yet. Add one above, then upload your files into it.</div>';
+      return;
+    }
+
+    // Fetch every topic's materials in parallel: doing it one topic at a
+    // time inside the render loop left the list blank/flickering for
+    // seconds on slow (e.g. Vercel cold-start) responses.
+    const materialsByTopic = await Promise.all(
+      topics.map((t) =>
+        api(`${API}/materials/?topic=${t.id}`).catch(() => [])
+      )
+    );
+    if (requestId !== state.topicsRequestId) return;
+    if (state.currentSubject && state.currentSubject.id !== subjectId) return;
+
+    const fragment = document.createDocumentFragment();
+    topics.forEach((topic, topicIndex) => {
+      fragment.appendChild(buildTopicCard(topic, materialsByTopic[topicIndex] || []));
+    });
+    list.replaceChildren(fragment);
+    syncDashboardCheckboxes();
+    // Deliberately NO restoreTopicPosition() auto-scroll here: opening a
+    // subject lands at the top and stays there (back/forward scroll is
+    // handled by scroll_memory.js). The old auto-jump to the last-used
+    // topic on every open was the sudden scroll glitch.
+  } catch (err) {
+    if (requestId === state.topicsRequestId) {
+      list.innerHTML =
+        '<div class="card empty-state">Could not load topics. Go back and open the subject again.</div>';
+    }
+  } finally {
+    if (requestId === state.topicsRequestId) list.removeAttribute("aria-busy");
   }
-
-  // Fetch every topic's materials in parallel: doing it one topic at a
-  // time inside the render loop left the list blank/flickering for
-  // seconds on slow (e.g. Vercel cold-start) responses.
-  const materialsByTopic = await Promise.all(
-    topics.map((t) =>
-      api(`${API}/materials/?topic=${t.id}`).catch(() => [])
-    )
-  );
-
-  for (let topicIndex = 0; topicIndex < topics.length; topicIndex++) {
-    list.appendChild(buildTopicCard(topics[topicIndex], materialsByTopic[topicIndex] || []));
-  }
-  syncDashboardCheckboxes();
-  restoreTopicPosition(subjectId);
 }
 
 async function addTopic(e) {

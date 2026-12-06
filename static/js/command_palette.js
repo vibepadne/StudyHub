@@ -57,7 +57,10 @@
     document.body.style.overflow = "hidden";
     isOpen = true;
     setMode(startMode || "local");
-    setTimeout(() => input.focus(), 10);
+    setTimeout(() => {
+      input.focus();
+      input.select();
+    }, 10);
   }
 
   function closePalette() {
@@ -77,6 +80,7 @@
 
   function clearResults() {
     resultsEl.innerHTML = "";
+    resultsEl.classList.remove("is-loading");
     items = [];
     activeIndex = -1;
   }
@@ -176,6 +180,9 @@
     if (currentFetch) currentFetch.abort();
     const controller = new AbortController();
     currentFetch = controller;
+    // Dim (don't replace) current results while the new query is in
+    // flight, so typing never flashes a blank/stale list.
+    resultsEl.classList.add("is-loading");
     try {
       const res = await fetch(`/search/?q=${encodeURIComponent(q)}`, {
         credentials: "same-origin",
@@ -188,7 +195,10 @@
         resultsEl.innerHTML = '<p class="cmdk-idle cmdk-error">Search failed. Try again.</p>';
       }
     } finally {
-      if (currentFetch === controller) currentFetch = null;
+      if (currentFetch === controller) {
+        currentFetch = null;
+        resultsEl.classList.remove("is-loading");
+      }
     }
   }
 

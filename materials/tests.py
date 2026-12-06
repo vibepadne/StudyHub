@@ -1475,6 +1475,16 @@ class DashboardNoReloadGlitchTests(TestCase):
         self.assertIn("placeholder.replaceWith(node)", segment)
         self.assertLess(segment.index("buildTopicCard(created, [])"), segment.index("await loadTopics("))
 
+    def test_load_topics_swaps_atomically_without_scroll_jump(self):
+        segment = self._segment("async function loadTopics", "async function addTopic")
+        # One-paint swap after all data arrives, guarded against stale
+        # responses overwriting a newer subject.
+        self.assertIn("replaceChildren(fragment)", segment)
+        self.assertIn("topicsRequestId", segment)
+        self.assertIn("Loading topics", segment)
+        # No auto-scroll to the remembered topic on open.
+        self.assertNotIn("restoreTopicPosition(subjectId)", segment)
+
     def test_upload_swaps_row_without_topics_reload(self):
         segment = self._segment("async function uploadMaterial", "/* ---------- Wire up")
         self.assertNotIn("await loadTopics(", segment)

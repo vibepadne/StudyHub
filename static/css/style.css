@@ -1127,6 +1127,7 @@ body.viewer-page .page-viewport {
   text-transform: uppercase;
 }
 .upload-form { border-top: 1px dashed color-mix(in srgb, var(--ink) 16%, transparent); padding-top: 0.9rem; }
+.topics-loading { min-height: 120px; display: flex; align-items: center; justify-content: center; }
 .url-upload-form { margin-top: 0.6rem; }
 .url-upload-form input[type="url"] { flex: 1 1 260px; min-width: 0; }
 .material-actions { display: flex; align-items: center; gap: 0.5rem; flex-shrink: 0; }
@@ -3006,11 +3007,12 @@ body.selection-mode .doc-picker.hidden { display: block !important; }
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding: 9vh 1rem 2rem;
+  padding: 7vh 1rem 2rem;
 }
 .cmdk {
-  width: min(680px, 100%);
-  max-height: 72vh;
+  width: min(880px, 94vw);
+  max-height: 80vh;
+  max-height: 80dvh;
   display: flex;
   flex-direction: column;
   background: var(--bg);
@@ -3018,13 +3020,23 @@ body.selection-mode .doc-picker.hidden { display: block !important; }
   border-radius: var(--radius);
   box-shadow: var(--shadow-lift);
   overflow: hidden;
+  animation: cmdk-in 0.16s ease-out both;
+}
+@keyframes cmdk-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.99); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cmdk { animation: none; }
 }
 .cmdk-input-row {
   display: flex;
   align-items: center;
   gap: 0.7rem;
-  padding: 0.85rem 1.05rem;
+  min-height: 56px;
+  padding: 0.9rem 1.1rem;
   border-bottom: 1px solid var(--border-glass);
+  flex-shrink: 0;
 }
 .cmdk-mode-badge {
   flex-shrink: 0;
@@ -3058,9 +3070,14 @@ kbd, .cmdk-hints kbd {
 }
 .cmdk-results {
   overflow-y: auto;
+  /* min-height:0 lets the list actually scroll inside the flex column
+     (instead of forcing the whole dialog taller than max-height). */
+  min-height: 0;
   padding: 0.55rem 0.55rem 0.75rem;
   flex: 1;
+  transition: opacity 0.15s ease;
 }
+.cmdk-results.is-loading { opacity: 0.55; }
 .cmdk-idle {
   color: var(--muted);
   font-size: 0.88rem;
@@ -3074,6 +3091,10 @@ kbd, .cmdk-hints kbd {
   text-transform: uppercase;
   color: var(--muted);
   padding: 0.65rem 0.6rem 0.3rem;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--ui-surface, var(--bg));
 }
 .cmdk-item {
   display: flex;
@@ -3081,7 +3102,7 @@ kbd, .cmdk-hints kbd {
   gap: 0.65rem;
   width: 100%;
   text-align: left;
-  padding: 0.5rem 0.6rem;
+  padding: 0.6rem 0.7rem;
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -3090,7 +3111,18 @@ kbd, .cmdk-hints kbd {
   font-family: inherit;
 }
 .cmdk-item.active { background: color-mix(in srgb, var(--ink) 12%, transparent); }
-.cmdk-icon { flex-shrink: 0; width: 1.35rem; text-align: center; }
+.cmdk-icon {
+  flex-shrink: 0;
+  width: 2rem;
+  height: 2rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  font-size: 1rem;
+  line-height: 1;
+}
 .cmdk-texts { display: flex; flex-direction: column; gap: 0.08rem; min-width: 0; }
 .cmdk-title {
   font-size: 0.92rem;

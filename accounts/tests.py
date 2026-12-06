@@ -141,6 +141,22 @@ class NavbarUiTests(TestCase):
         self.assertIn("width: 100%", img_segment)
         self.assertIn("height: 100%", img_segment)
 
+    def test_search_palette_is_wide_and_scrolls_internally(self):
+        from django.conf import settings as dj_settings
+        from django.contrib.staticfiles import finders
+
+        css = (dj_settings.BASE_DIR / "static" / "css" / "style.css").read_text(encoding="utf-8")
+        cmdk = css.split(".cmdk {", 1)[1].split("}", 1)[0]
+        self.assertIn("min(880px, 94vw)", cmdk)
+        self.assertIn("80dvh", cmdk)
+        results = css.split(".cmdk-results {", 1)[1].split("}", 1)[0]
+        self.assertIn("min-height: 0", results)
+        self.assertIn(".cmdk-results.is-loading", css)
+        with open(finders.find("js/command_palette.js"), encoding="utf-8") as handle:
+            js = handle.read()
+        self.assertIn("is-loading", js)
+        self.assertIn("input.select()", js)
+
     def test_theme_switch_buttons_are_pill_shaped(self):
         css = self._css()
         segment = css.split(".theme-opt {", 1)[1].split("}", 1)[0]
