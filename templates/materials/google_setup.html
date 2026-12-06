@@ -18,9 +18,10 @@
   <ol class="muted">
     <li>In Google Cloud Console: create/select a project, enable the <strong>Google Drive API</strong> and <strong>Google Picker API</strong>.</li>
     <li>OAuth consent screen: set it up (External), then click <strong>Publish app</strong> so <em>every</em> Google user can connect — not just test users.</li>
-    <li>Create a <strong>Web application</strong> OAuth client with this authorized redirect URI:</li>
+    <li>Create a <strong>Web application</strong> OAuth client with these authorized redirect URIs
+    (the first connects Drive for signed-in users; the second is Google sign-in, which also connects Drive):</li>
   </ol>
-  <p><code>{{ redirect_uri }}</code></p>
+  <p><code>{{ redirect_uri }}</code><br><code>{{ login_redirect_uri }}</code></p>
   <form method="post" class="profile-form">
     {% csrf_token %}
     <label>OAuth client ID

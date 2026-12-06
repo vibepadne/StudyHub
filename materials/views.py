@@ -6,6 +6,7 @@ import re
 import uuid
 
 from django.contrib import messages
+from django.contrib.auth import login as auth_login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
 from django.core.files.base import File
@@ -384,6 +385,114 @@ class MaterialViewSet(viewsets.ModelViewSet):
 # ── Google Drive ──────────────────────────────────────────────────────────
 
 
+def _safe_next_url(value, default):
+    value = str(value or "")
+    if value.startswith("/") and not value.startswith("//"):
+        return value
+    return default
+
+
+def _link_google_account(user, tokens, userinfo):
+    """Store Google tokens on the user's CloudAccount (creating it if needed).
+
+    Raises GoogleDriveError when Google granted no refresh token and none is
+    already stored — without one Drive access dies within the hour.
+    """
+    account, _created = CloudAccount.objects.get_or_create(
+        user=user,
+        defaults={
+            "provider_email": userinfo.get("email", ""),
+            "provider_account_id": userinfo.get("sub", ""),
+            "scopes": tokens.get("scope", ""),
+        },
+    )
+    if userinfo.get("email"):
+        account.provider_email = userinfo["email"]
+    if userinfo.get("sub"):
+        account.provider_account_id = userinfo["sub"]
+    if tokens.get("scope"):
+        account.scopes = tokens["scope"]
+    if tokens.get("refresh_token"):
+        account.set_refresh_token(tokens["refresh_token"])
+    elif not account.get_refresh_token():
+        account.save()
+        raise GoogleDriveError(
+            "Google didn't grant ongoing access. Disconnect and connect/sign "
+            "in again so StudyHub can keep your Drive folders in sync."
+        )
+    account.save()
+    invalidate_access_token(account)
+    return account
+
+
+def _ensure_drive_folders(account):
+    """Create/verify the StudyHub folder tree; returns True on success."""
+    try:
+        from .google_drive import ensure_studyhub_tree
+
+        ensure_studyhub_tree(account)
+        return True
+    except Exception:
+        logger.warning("Could not create Drive folders", exc_info=True)
+        return False
+
+
+def _unique_username_from_email(email):
+    base = re.sub(r"[^a-z0-9._-]", "", (email or "").split("@")[0].lower()).strip("._-")
+    base = (base or "user")[:140]
+    candidate = base
+    counter = 1
+    while User.objects.filter(username__iexact=candidate).exists():
+        suffix = f"_{counter}"
+        candidate = f"{base[:140 - len(suffix)]}{suffix}"
+        counter += 1
+    return candidate
+
+
+def _resolve_google_login_user(userinfo):
+    """Map verified Google userinfo to a StudyHub user, creating one if needed.
+
+    Returns (user, created). Raises GoogleDriveError with a user-safe message
+    when the identity can't be trusted/matched.
+    """
+    sub = str(userinfo.get("sub") or "").strip()
+    email = str(userinfo.get("email") or "").strip()
+    if not sub:
+        raise GoogleDriveError("Google didn't return a usable identity. Try again.")
+    linked = (
+        CloudAccount.objects.filter(provider_account_id=sub)
+        .select_related("user")
+        .first()
+    )
+    if linked is not None:
+        if not linked.user.is_active:
+            raise GoogleDriveError("That account is disabled. Contact the site admin.")
+        return linked.user, False
+    if not email or userinfo.get("email_verified") not in (True, "true", "True"):
+        raise GoogleDriveError(
+            "Google didn't verify this email address, so we can't sign you in "
+            "with it. Use the account you normally sign in with Google, or "
+            "log in with a password."
+        )
+    matches = list(User.objects.filter(email__iexact=email))
+    if len(matches) > 1:
+        raise GoogleDriveError(
+            "More than one StudyHub account uses this email. Log in with a "
+            "password, then connect Google from your profile."
+        )
+    if matches:
+        user = matches[0]
+        if not user.is_active:
+            raise GoogleDriveError("That account is disabled. Contact the site admin.")
+        return user, False
+    user = User.objects.create_user(
+        username=_unique_username_from_email(email),
+        email=email,
+        password=None,
+    )
+    return user, True
+
+
 @login_required
 def google_setup(request):
     """Staff-only page to set the deployment's Google OAuth client.
@@ -424,6 +533,9 @@ def google_setup(request):
             "config": config,
             "has_secret": bool(config.client_secret_encrypted),
             "redirect_uri": redirect_uri,
+            "login_redirect_uri": request.build_absolute_uri(
+                reverse("google-login-callback")
+            ),
             "configured": google_configured(),
         },
     )
@@ -469,39 +581,13 @@ def google_callback(request):
         messages.error(request, "Google didn't return an access token. Try again.")
         return redirect("profile")
     userinfo = fetch_userinfo(tokens["access_token"]) or {}
-    account, _created = CloudAccount.objects.get_or_create(
-        user=request.user,
-        defaults={
-            "provider_email": userinfo.get("email", ""),
-            "provider_account_id": userinfo.get("sub", ""),
-            "scopes": tokens.get("scope", ""),
-        },
-    )
-    if userinfo.get("email"):
-        account.provider_email = userinfo["email"]
-    if userinfo.get("sub"):
-        account.provider_account_id = userinfo["sub"]
-    if tokens.get("scope"):
-        account.scopes = tokens["scope"]
-    if tokens.get("refresh_token"):
-        account.set_refresh_token(tokens["refresh_token"])
-    elif not account.get_refresh_token():
-        messages.error(
-            request,
-            "Google didn't grant ongoing access. Disconnect and connect again "
-            "so StudyHub can keep your Drive folders in sync.",
-        )
-        account.save()
-        return redirect("profile")
-    account.save()
-    invalidate_access_token(account)
-    # Create/verify StudyHub/My Documents + StudyHub/Shared in their Drive.
     try:
-        from .google_drive import ensure_studyhub_tree
-
-        ensure_studyhub_tree(account)
-    except Exception:
-        logger.warning("Could not create Drive folders on connect", exc_info=True)
+        account = _link_google_account(request.user, tokens, userinfo)
+    except GoogleDriveError as exc:
+        messages.error(request, str(exc))
+        return redirect("profile")
+    # Create/verify StudyHub/My Documents + StudyHub/Shared in their Drive.
+    if not _ensure_drive_folders(account):
         messages.warning(
             request,
             "Connected, but your StudyHub folders couldn't be created yet — "
@@ -517,6 +603,92 @@ def google_callback(request):
     queue_pending_connection_transfers(request.user)
     nxt = request.session.pop("google_oauth_next", "") or reverse("profile")
     return redirect(nxt)
+
+
+def google_login(request):
+    """Log in (or sign up) with Google — which also connects their Drive.
+
+    One OAuth consent grants both sign-in identity (openid/email/profile)
+    and Drive access (drive.file, offline refresh token), so a Google user
+    never needs the separate Profile → Connect step.
+    """
+    if request.user.is_authenticated:
+        return redirect("dashboard")
+    if not google_configured():
+        messages.error(
+            request,
+            "Google sign-in isn't configured on this server yet — an admin can "
+            "add the credentials at /integrations/google/setup/.",
+        )
+        return redirect("login")
+    state = new_oauth_state()
+    request.session["google_login_state"] = state
+    request.session["google_login_next"] = _safe_next_url(
+        request.GET.get("next"), reverse("dashboard")
+    )
+    redirect_uri = request.build_absolute_uri(reverse("google-login-callback"))
+    return redirect(build_authorize_url(state, redirect_uri))
+
+
+def google_login_callback(request):
+    expected_state = request.session.pop("google_login_state", None)
+    if expected_state and request.GET.get("state") != expected_state:
+        messages.error(request, "Google sign-in failed. Please try again.")
+        return redirect("login")
+    code = request.GET.get("code") or ""
+    if not code:
+        messages.error(request, "Google sign-in was cancelled.")
+        return redirect("login")
+    redirect_uri = request.build_absolute_uri(reverse("google-login-callback"))
+    try:
+        tokens = exchange_code(code, redirect_uri)
+    except GoogleDriveError as exc:
+        messages.error(request, str(exc))
+        return redirect("login")
+    if not tokens.get("access_token"):
+        messages.error(request, "Google didn't return an access token. Try again.")
+        return redirect("login")
+    userinfo = fetch_userinfo(tokens["access_token"]) or {}
+    try:
+        user, created = _resolve_google_login_user(userinfo)
+    except GoogleDriveError as exc:
+        messages.error(request, str(exc))
+        return redirect("login")
+    if request.user.is_authenticated and request.user.pk != user.pk:
+        messages.error(
+            request,
+            f"You're already signed in as {request.user.username}. Log out "
+            "first to switch accounts.",
+        )
+        return redirect("dashboard")
+
+    auth_login(request, user)
+    # The same consent connected this person's Google Drive: store the
+    # refresh token and create their StudyHub folders.
+    try:
+        account = _link_google_account(user, tokens, userinfo)
+    except GoogleDriveError as exc:
+        messages.warning(
+            request,
+            f"You're signed in, but Google Drive couldn't be connected "
+            f"({exc}) You can connect it later from Profile → Google Drive.",
+        )
+    else:
+        if _ensure_drive_folders(account):
+            messages.success(
+                request,
+                "Signed in with Google — your Drive is connected. Your "
+                "documents will live in the StudyHub folder in your Drive.",
+            )
+        else:
+            messages.success(
+                request,
+                "Signed in with Google — your Drive folders will be created "
+                "automatically on your first upload.",
+            )
+        queue_pending_connection_transfers(user)
+    nxt = request.session.pop("google_login_next", "") or reverse("dashboard")
+    return redirect(_safe_next_url(nxt, reverse("dashboard")))
 
 
 @login_required

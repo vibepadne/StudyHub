@@ -5,6 +5,9 @@
 <div class="auth-card card">
   <h1>Create your account</h1>
   <p class="muted">Free forever. Start organizing in under a minute.</p>
+  <a class="btn btn-primary btn-block" href="{% url 'google-login' %}">Sign up with Google</a>
+  <p class="muted center">Signing up with Google also connects your Google Drive for storage.</p>
+  <p class="muted center">— or create a password account —</p>
   <form method="post" enctype="multipart/form-data">
     {% csrf_token %}
     {% for field in form %}

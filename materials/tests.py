@@ -2438,3 +2438,110 @@ class GoogleDriveTests(TestCase):
         self.assertEqual(local.storage_provider, "google_drive")
         self.assertEqual(local.external_file_id, "drv-migrated")
         self.assertFalse(local.file)
+
+
+class GoogleLoginTests(TestCase):
+    """Login with Google: signs the user in AND connects their Drive."""
+
+    def setUp(self):
+        self.fake = _FakeDriveClient()
+
+    def _callback(self, userinfo):
+        tokens = {
+            "access_token": "ya-token",
+            "refresh_token": "rt-login",
+            "scope": "openid email profile drive.file",
+        }
+        with patch(
+            "materials.views.exchange_code", return_value=tokens
+        ), patch(
+            "materials.views.fetch_userinfo", return_value=userinfo
+        ), patch(
+            "materials.google_drive.drive_client_for", return_value=self.fake
+        ):
+            return self.client.get(
+                reverse("google-login-callback") + "?code=abc&state=x"
+            )
+
+    def test_first_google_login_creates_user_and_connects_drive(self):
+        response = self._callback(
+            {
+                "sub": "g-sub-1",
+                "email": "New.Person@Example.com",
+                "email_verified": True,
+            }
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, reverse("dashboard"))
+        user = User.objects.get()
+        self.assertEqual(user.username, "new.person")
+        self.assertEqual(user.email.lower(), "new.person@example.com")
+        self.assertFalse(user.has_usable_password())
+        account = CloudAccount.objects.get(user=user)
+        self.assertEqual(account.provider_account_id, "g-sub-1")
+        self.assertEqual(account.get_refresh_token(), "rt-login")
+        self.assertTrue(account.main_folder_id)
+        self.assertTrue(account.shared_folder_id)
+        # Session is authenticated as the new user.
+        self.assertEqual(
+            int(self.client.session["_auth_user_id"]), user.pk
+        )
+
+    def test_returning_google_user_logs_into_same_account(self):
+        info = {
+            "sub": "g-sub-2",
+            "email": "returning@example.com",
+            "email_verified": True,
+        }
+        self._callback(info)
+        first_pk = User.objects.get().pk
+        self.client.logout()
+        self._callback(info)
+        self.assertEqual(User.objects.count(), 1)
+        self.assertEqual(int(self.client.session["_auth_user_id"]), first_pk)
+
+    def test_verified_email_links_existing_password_account(self):
+        existing = User.objects.create_user(
+            "person", email="person@example.com", password="test12345"
+        )
+        self._callback(
+            {
+                "sub": "g-sub-3",
+                "email": "person@example.com",
+                "email_verified": True,
+            }
+        )
+        self.assertEqual(int(self.client.session["_auth_user_id"]), existing.pk)
+        account = CloudAccount.objects.get(user=existing)
+        self.assertEqual(account.provider_account_id, "g-sub-3")
+        # Password login still works for the linked account.
+        self.assertTrue(existing.has_usable_password())
+
+    def test_unverified_email_cannot_create_login(self):
+        response = self._callback(
+            {
+                "sub": "g-sub-4",
+                "email": "unverified@example.com",
+                "email_verified": False,
+            }
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(reverse("login"), response.url)
+        self.assertEqual(User.objects.count(), 0)
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_google_buttons_on_login_and_register_pages(self):
+        login = self.client.get(reverse("login"))
+        self.assertContains(login, "Continue with Google")
+        self.assertContains(login, "/integrations/google/login/")
+        register = self.client.get(reverse("register"))
+        self.assertContains(register, "Sign up with Google")
+
+    def test_google_login_when_unconfigured_redirects_to_login(self):
+        GoogleDriveAppConfig.objects.all().delete()
+        with override_settings(
+            GOOGLE_DRIVE_CLIENT_ID="", GOOGLE_DRIVE_CLIENT_SECRET=""
+        ):
+            response = self.client.get(reverse("google-login"))
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(reverse("login"), response.url)

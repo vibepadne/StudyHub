@@ -38,7 +38,7 @@ AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 FOLDER_MIME = "application/vnd.google-apps.folder"
-SCOPES = "openid email https://www.googleapis.com/auth/drive.file"
+SCOPES = "openid email profile https://www.googleapis.com/auth/drive.file"
 ACCESS_TOKEN_CACHE_SECONDS = 3000  # Google access tokens last ~1 hour.
 
 STUDYHUB_ROOT_NAME = "StudyHub"

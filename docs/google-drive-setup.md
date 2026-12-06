@@ -26,9 +26,13 @@ from other users). The StudyHub server keeps only Drive file references.
 Create both of these under **APIs & Services → Credentials**:
 
 - **OAuth client ID (Web application)** — your `GOOGLE_DRIVE_CLIENT_ID` /
-  `GOOGLE_DRIVE_CLIENT_SECRET`. Authorized redirect URIs:
+  `GOOGLE_DRIVE_CLIENT_SECRET`. Authorized redirect URIs (add both pairs —
+  the `login-callback` pair powers **Login with Google**, which signs the
+  user in *and* connects their Drive in the same step):
   - `http://localhost:8000/integrations/google/callback/`
+  - `http://localhost:8000/integrations/google/login-callback/`
   - `https://<your-production-domain>/integrations/google/callback/`
+  - `https://<your-production-domain>/integrations/google/login-callback/`
 - **API key** — your `GOOGLE_PICKER_API_KEY`. Restrict it to the Picker API
   (and Drive API if desired) and to your HTTP referrers
   (`localhost:8000/*`, your production domain).
@@ -60,6 +64,10 @@ the folders are created automatically on connect.
 
 ## Behavior notes
 
+- **Login with Google** (login/register pages) signs the user in — creating
+  their StudyHub account on first use — and connects that Google account's
+  Drive at the same time (refresh token stored, `StudyHub/` folders
+  created). Password accounts can connect Drive later from their profile.
 - **Uploads** go browser → Google Drive directly (resumable upload sessions
   created by the server), so the old 4 MB server limit no longer applies —
   the user's Drive quota is the limit.

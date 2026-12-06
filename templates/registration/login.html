@@ -4,6 +4,9 @@
 {% block content %}
 <div class="auth-card card">
   <h1>Welcome back</h1>
+  <a class="btn btn-primary btn-block" href="{% url 'google-login' %}{% if next %}?next={{ next|urlencode }}{% endif %}">Continue with Google</a>
+  <p class="muted center">Signing in with Google also connects your Google Drive for storage.</p>
+  <p class="muted center">— or log in with a password —</p>
   <form method="post">
     {% csrf_token %}
     {% for field in form %}
