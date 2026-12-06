@@ -1446,6 +1446,41 @@ class DatabaseStorageTests(TestCase):
         self.assertEqual(self._serve(material, owner).status_code, 200)
 
 
+class DashboardNoReloadGlitchTests(TestCase):
+    """Creating subjects/topics and uploading must update the page in
+    place — a list-wide reload after each action rebuilt every card,
+    flickered, jumped scroll and destroyed in-progress upload forms."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        from django.contrib.staticfiles import finders
+
+        with open(finders.find("js/dashboard.js"), encoding="utf-8") as handle:
+            cls.js = handle.read()
+
+    def _segment(self, start, end):
+        return self.js.split(start, 1)[1].split(end, 1)[0]
+
+    def test_create_subject_swaps_placeholder_without_grid_reload(self):
+        segment = self._segment("async function createSubject", "function opts_headers")
+        self.assertIn("buildSubjectCard(created)", segment)
+        self.assertIn("insertSubjectCard(card, created)", segment)
+        # The reload may only remain as a never-taken fallback.
+        self.assertLess(segment.index("buildSubjectCard(created)"), segment.index("await loadSubjects()"))
+
+    def test_add_topic_swaps_placeholder_without_list_reload(self):
+        segment = self._segment("async function addTopic", "// Build the real material row")
+        self.assertIn("buildTopicCard(created, [])", segment)
+        self.assertIn("placeholder.replaceWith(node)", segment)
+        self.assertLess(segment.index("buildTopicCard(created, [])"), segment.index("await loadTopics("))
+
+    def test_upload_swaps_row_without_topics_reload(self):
+        segment = self._segment("async function uploadMaterial", "/* ---------- Wire up")
+        self.assertNotIn("await loadTopics(", segment)
+        self.assertIn("materialListItem(created", segment)
+
+
 @override_settings(MEDIA_ROOT=TEMP_MEDIA)
 class UploadValidationTests(TestCase):
     """Uploads are validated before they reach storage (Vercel-safe)."""

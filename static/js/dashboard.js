@@ -207,6 +207,96 @@ async function loadSubjects() {
   renderSubjects();
 }
 
+// Build one subject card (shared by the initial render and by subject
+// creation, so a new subject swaps its placeholder in place instead of
+// reloading/rebuilding the whole grid — the old reload was the flicker).
+function buildSubjectCard(s) {
+  const card = document.createElement("div");
+  card.className = "subject-card";
+  card.dataset.subjectId = s.id;
+  card.innerHTML = `
+    <label class="subject-select" title="Select all items in this subject">
+      <input type="checkbox" class="subject-select-input" data-subject-id="${s.id}" aria-label="Select all items in this subject">
+    </label>
+    <h3>${esc(s.name)}</h3>
+    <p class="subject-meta">${esc(s.class_level)}</p>
+    <p class="subject-meta">${s.topic_count ?? 0} topics · ${s.material_count ?? 0} files</p>`;
+  const subjectSelect = card.querySelector(".subject-select-input");
+  subjectSelect.addEventListener("click", (e) => e.stopPropagation());
+  subjectSelect.addEventListener("change", async () => {
+    subjectSelect.disabled = true;
+    try {
+      const topics = (await api(`${API}/topics/`)).filter((topic) => topic.subject === s.id);
+      const materials = (await Promise.all(topics.map((topic) => api(`${API}/materials/?topic=${topic.id}`)))).flat();
+      const selection = getBubbleSelection();
+      if (subjectSelect.checked) {
+        setBubbleSelection({topics: [...selection.topics, ...topics.map((topic) => topic.id)], materials: [...selection.materials, ...materials.map((material) => material.id)]});
+      } else {
+        const topicIds = new Set(topics.map((topic) => topic.id));
+        const materialIds = new Set(materials.map((material) => material.id));
+        setBubbleSelection({topics: selection.topics.filter((id) => !topicIds.has(id)), materials: selection.materials.filter((id) => !materialIds.has(id))});
+      }
+      // also update UI checkboxes in current panel if open
+      if (state.currentSubject && state.currentSubject.id === s.id) {
+        document.querySelectorAll(".bubble-topic-select").forEach((cb) => { cb.checked = subjectSelect.checked; });
+        document.querySelectorAll(".bubble-material-select").forEach((cb) => { cb.checked = subjectSelect.checked; });
+        // also need to ensure topic indeterminate cleared
+        document.querySelectorAll(".bubble-topic-select, .bubble-material-select, .subject-select-input").forEach((cb) => cb.indeterminate = false);
+        // re-sync via bubble
+        const sel = getBubbleSelection();
+        // ensure all topic/material checkboxes reflect
+        syncDashboardCheckboxes();
+      }
+    } finally { subjectSelect.disabled = false; }
+  });
+  card.addEventListener("click", () => openSubject(s));
+  return card;
+}
+
+// Subjects are listed by class then name (server ordering/dashboard query).
+// Inserting a created subject at that same sorted position means its card
+// lands exactly where a reload would have put it — no visible jump.
+function compareSubjects(a, b) {
+  return (
+    String(a.class_level || "").localeCompare(String(b.class_level || "")) ||
+    String(a.name || "").localeCompare(String(b.name || ""))
+  );
+}
+
+function insertSubjectSorted(subject) {
+  let idx = state.subjects.findIndex((s) => s.id === subject.id);
+  if (idx !== -1) {
+    state.subjects[idx] = subject;
+    return idx;
+  }
+  idx = state.subjects.findIndex((s) => compareSubjects(subject, s) < 0);
+  if (idx === -1) idx = state.subjects.length;
+  state.subjects.splice(idx, 0, subject);
+  return idx;
+}
+
+function insertSubjectCard(card, subject) {
+  const grid = document.getElementById("subjects-grid");
+  if (!grid) return;
+  const empty = grid.querySelector(".empty-state");
+  if (empty) empty.remove();
+  const idx = state.subjects.findIndex((s) => s.id === subject.id);
+  const cards = Array.from(grid.querySelectorAll(".subject-card:not(.optimistic-item)"));
+  if (idx >= 0 && cards[idx]) grid.insertBefore(card, cards[idx]);
+  else grid.appendChild(card);
+}
+
+// Gently bring a newly created card into view only if it is off-screen;
+// never reshuffle the page around the user.
+function scrollCardIntoViewIfNeeded(card) {
+  if (!card) return;
+  const rect = card.getBoundingClientRect();
+  if (rect.bottom > window.innerHeight || rect.top < 0) {
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    card.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "nearest" });
+  }
+}
+
 function renderSubjects() {
   const grid = document.getElementById("subjects-grid");
   grid.innerHTML = "";
@@ -216,45 +306,7 @@ function renderSubjects() {
     return;
   }
   state.subjects.forEach((s) => {
-    const card = document.createElement("div");
-    card.className = "subject-card";
-    card.innerHTML = `
-      <label class="subject-select" title="Select all items in this subject">
-        <input type="checkbox" class="subject-select-input" data-subject-id="${s.id}" aria-label="Select all items in this subject">
-      </label>
-      <h3>${esc(s.name)}</h3>
-      <p class="subject-meta">${esc(s.class_level)}</p>
-      <p class="subject-meta">${s.topic_count} topics · ${s.material_count} files</p>`;
-    const subjectSelect = card.querySelector(".subject-select-input");
-    subjectSelect.addEventListener("click", (e) => e.stopPropagation());
-    subjectSelect.addEventListener("change", async () => {
-      subjectSelect.disabled = true;
-      try {
-        const topics = (await api(`${API}/topics/`)).filter((topic) => topic.subject === s.id);
-        const materials = (await Promise.all(topics.map((topic) => api(`${API}/materials/?topic=${topic.id}`)))).flat();
-        const selection = getBubbleSelection();
-        if (subjectSelect.checked) {
-          setBubbleSelection({topics: [...selection.topics, ...topics.map((topic) => topic.id)], materials: [...selection.materials, ...materials.map((material) => material.id)]});
-        } else {
-          const topicIds = new Set(topics.map((topic) => topic.id));
-          const materialIds = new Set(materials.map((material) => material.id));
-          setBubbleSelection({topics: selection.topics.filter((id) => !topicIds.has(id)), materials: selection.materials.filter((id) => !materialIds.has(id))});
-        }
-        // also update UI checkboxes in current panel if open
-        if (state.currentSubject && state.currentSubject.id === s.id) {
-          document.querySelectorAll(".bubble-topic-select").forEach((cb) => { cb.checked = subjectSelect.checked; });
-          document.querySelectorAll(".bubble-material-select").forEach((cb) => { cb.checked = subjectSelect.checked; });
-          // also need to ensure topic indeterminate cleared
-          document.querySelectorAll(".bubble-topic-select, .bubble-material-select, .subject-select-input").forEach((cb) => cb.indeterminate = false);
-          // re-sync via bubble
-          const sel = getBubbleSelection();
-          // ensure all topic/material checkboxes reflect
-          syncDashboardCheckboxes();
-        }
-      } finally { subjectSelect.disabled = false; }
-    });
-    card.addEventListener("click", () => openSubject(s));
-    grid.appendChild(card);
+    grid.appendChild(buildSubjectCard(s));
   });
   syncDashboardCheckboxes();
   const initialId = Number(window.INITIAL_SUBJECT_ID || 0);
@@ -268,33 +320,47 @@ async function createSubject(e) {
   const data = Object.fromEntries(new FormData(form));
   const btn = form.querySelector('button[type="submit"]');
   const origText = btn ? btn.textContent : "";
-  // ── Instant ──────────────────────────────────────────────────────────
+  // ── Instant optimistic placeholder (appended, never prepended into a
+  // list-wide reshuffle) ────────────────────────────────────────────────
   const grid = document.getElementById("subjects-grid");
   let placeholder = null;
   if (grid && data.name) {
-    if (grid.querySelector(".empty-state")) grid.innerHTML = "";
+    const empty = grid.querySelector(".empty-state");
+    if (empty) empty.remove();
     placeholder = document.createElement("div");
     placeholder.className = "subject-card optimistic-item";
     placeholder.innerHTML = `<h3>${esc(data.name)}</h3><p class="subject-meta">${esc(data.class_level || "")}</p><p class="subject-meta"><span class="badge badge-optimistic">Creating ✓</span></p>`;
     placeholder.style.opacity = "0.72";
-    grid.prepend(placeholder);
+    grid.appendChild(placeholder);
   }
   form.reset();
   form.classList.add("hidden");
-  if (btn) { btn.disabled = true; btn.textContent = "Created ✓"; }
+  if (btn) { btn.disabled = true; btn.textContent = "Creating…"; }
   showInstantToast(data.name ? `Subject “${data.name}” created — syncing…` : "Subject created — syncing…");
-  setTimeout(() => { if (btn) { btn.disabled = false; btn.textContent = origText; } }, 650);
   try {
-    await api(`${API}/subjects/`, {
+    const created = await api(`${API}/subjects/`, {
       method: "POST",
       headers: { ...opts_headers(), "Content-Type": "application/json" },
       body: JSON.stringify(data),
     });
     if (placeholder) placeholder.remove();
-    await loadSubjects();
+    if (created && created.id) {
+      // Swap the placeholder for the real card, in place, at its sorted
+      // position — NO loadSubjects() reload (that rebuilt the whole grid,
+      // re-animated every card and yanked the scroll position).
+      insertSubjectSorted(created);
+      const card = buildSubjectCard(created);
+      insertSubjectCard(card, created);
+      syncDashboardCheckboxes();
+      scrollCardIntoViewIfNeeded(card);
+    } else {
+      await loadSubjects();
+    }
   } catch (err) {
     if (placeholder) { const b = placeholder.querySelector(".badge-optimistic"); if (b) b.textContent = "Failed"; placeholder.classList.add("optimistic-failed"); }
     showInstantToast(`Could not create subject: ${err.message}`, "error");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = origText; }
   }
 }
 
@@ -499,6 +565,64 @@ function restoreTopicPosition(subjectId) {
   });
 }
 
+// Build one topic card (shared by the initial load and by topic creation,
+// so a new topic swaps its placeholder in place instead of reloading —
+// and destroying — every other topic card/upload form on the page).
+function buildTopicCard(topic, materials) {
+  const node = document.getElementById("tpl-topic").content.cloneNode(true);
+  const topicCard = node.querySelector(".topic-card");
+  topicCard.dataset.topicId = topic.id;
+  const topicSelect = node.querySelector(".bubble-topic-select");
+  topicSelect.dataset.topicId = topic.id;
+  topicSelect.dataset.subjectId = topic.subject;
+  topicSelect.checked = getBubbleSelection().topics.includes(topic.id);
+  topicSelect.addEventListener("click", (event) => event.stopPropagation());
+  topicSelect.addEventListener("change", async () => {
+    const mats = await api(`${API}/materials/?topic=${topic.id}`);
+    const selection = getBubbleSelection();
+    if (topicSelect.checked) {
+      const newMats = mats.map((m) => m.id).filter((id) => !selection.materials.includes(id));
+      setBubbleSelection({topics: [...selection.topics, topic.id], materials: [...selection.materials, ...newMats]});
+      // visually check all its docs
+      topicCard.querySelectorAll(".bubble-material-select").forEach((cb) => { cb.checked = true; });
+    } else {
+      const matIds = new Set(mats.map((m) => m.id));
+      setBubbleSelection({topics: selection.topics.filter((id) => id !== topic.id), materials: selection.materials.filter((id) => !matIds.has(id))});
+      topicCard.querySelectorAll(".bubble-material-select").forEach((cb) => { cb.checked = false; });
+    }
+    syncDashboardCheckboxes();
+  });
+  const topicNameLink = node.querySelector(".topic-name");
+  if (topicNameLink) {
+    topicNameLink.textContent = topic.name;
+    topicNameLink.href = `/viewer/topic/${topic.id}/`;
+  }
+  const count = topic.material_count ?? 0;
+  node.querySelector(".topic-count").textContent = `${count} file${count === 1 ? "" : "s"}`;
+  const topicViewer = node.querySelector(".topic-viewer");
+  if (topicViewer) topicViewer.href = `/viewer/topic/${topic.id}/`;
+  const ul = node.querySelector(".material-list");
+  const mats = materials || [];
+  if (!mats.length) {
+    ul.innerHTML = '<li class="muted">No files uploaded yet.</li>';
+  }
+  mats.forEach((m) => {
+    ul.appendChild(materialListItem(m, topic.id, topicCard));
+  });
+  // after materials loaded, set topic indeterminate
+  const topicMatsInit = Array.from(node.querySelectorAll(".bubble-material-select"));
+  if (topicMatsInit.length) {
+    const selMats = getBubbleSelection().materials;
+    const some = topicMatsInit.some((cb) => selMats.includes(Number(cb.dataset.materialId)));
+    if (!topicSelect.checked && some) topicSelect.indeterminate = true;
+  }
+
+  const uploadForm = node.querySelector(".upload-form");
+  uploadForm.addEventListener("submit", (e) => uploadMaterial(e, topic.id));
+
+  return node;
+}
+
 async function loadTopics(subjectId) {
   const allTopics = await api(`${API}/topics/`);
   const topics = allTopics.filter((t) => t.subject === subjectId);
@@ -521,87 +645,7 @@ async function loadTopics(subjectId) {
   );
 
   for (let topicIndex = 0; topicIndex < topics.length; topicIndex++) {
-    const topic = topics[topicIndex];
-    const node = document.getElementById("tpl-topic").content.cloneNode(true);
-    const topicCard = node.querySelector(".topic-card");
-    topicCard.dataset.topicId = topic.id;
-    const topicSelect = node.querySelector(".bubble-topic-select");
-    topicSelect.dataset.topicId = topic.id;
-    topicSelect.dataset.subjectId = topic.subject;
-    topicSelect.checked = getBubbleSelection().topics.includes(topic.id);
-    topicSelect.addEventListener("click", (event) => event.stopPropagation());
-    topicSelect.addEventListener("change", async () => {
-      const materials = await api(`${API}/materials/?topic=${topic.id}`);
-      const selection = getBubbleSelection();
-      if (topicSelect.checked) {
-        const newMats = materials.map((m) => m.id).filter((id) => !selection.materials.includes(id));
-        setBubbleSelection({topics: [...selection.topics, topic.id], materials: [...selection.materials, ...newMats]});
-        // visually check all its docs
-        topicCard.querySelectorAll(".bubble-material-select").forEach((cb) => { cb.checked = true; });
-      } else {
-        const matIds = new Set(materials.map((m) => m.id));
-        setBubbleSelection({topics: selection.topics.filter((id) => id !== topic.id), materials: selection.materials.filter((id) => !matIds.has(id))});
-        topicCard.querySelectorAll(".bubble-material-select").forEach((cb) => { cb.checked = false; });
-      }
-      syncDashboardCheckboxes();
-    });
-    const topicNameLink = node.querySelector(".topic-name");
-    if (topicNameLink) {
-      topicNameLink.textContent = topic.name;
-      topicNameLink.href = `/viewer/topic/${topic.id}/`;
-    }
-    node.querySelector(".topic-count").textContent = `${topic.material_count} file${topic.material_count === 1 ? "" : "s"}`;
-    const topicViewer = node.querySelector(".topic-viewer");
-    if (topicViewer) topicViewer.href = `/viewer/topic/${topic.id}/`;
-    const ul = node.querySelector(".material-list");
-    const materials = materialsByTopic[topicIndex] || [];
-    if (!materials.length) {
-      ul.innerHTML = '<li class="muted">No files uploaded yet.</li>';
-    }
-    materials.forEach((m) => {
-      const li = document.createElement("li");
-      li.innerHTML = `
-        <label class="bubble-material-check" title="Select document for Bubble Share"><input type="checkbox" class="bubble-material-select" aria-label="Select document"></label>
-        <a href="/viewer/topic/${topic.id}/?material=${m.id}"><span class="file-chip">${esc(m.file_type)}</span> ${esc(m.title)}</a>`;
-      const materialSelect = li.querySelector(".bubble-material-select");
-      materialSelect.dataset.materialId = m.id;
-      materialSelect.dataset.topicId = topic.id;
-      materialSelect.dataset.subjectId = topic.subject;
-      materialSelect.checked = getBubbleSelection().materials.includes(m.id);
-      materialSelect.addEventListener("click", (event) => event.stopPropagation());
-      materialSelect.addEventListener("change", () => {
-        const selection = getBubbleSelection();
-        if (materialSelect.checked) {
-          setBubbleSelection({topics: selection.topics, materials: [...selection.materials, m.id]});
-        } else {
-          setBubbleSelection({topics: selection.topics, materials: selection.materials.filter((id) => id !== m.id)});
-        }
-        // update parent topic indeterminate/checked
-        const topicMats = Array.from(topicCard.querySelectorAll(".bubble-material-select"));
-        const allChecked = topicMats.every((cb) => cb.checked);
-        const someChecked = topicMats.some((cb) => cb.checked);
-        topicSelect.checked = allChecked;
-        topicSelect.indeterminate = !allChecked && someChecked;
-        syncDashboardCheckboxes();
-      });
-      ul.appendChild(li);
-    });
-    // after materials loaded, set topic indeterminate
-    const topicMatsInit = Array.from(node.querySelectorAll(".bubble-material-select"));
-    if (topicMatsInit.length) {
-      const selMats = getBubbleSelection().materials;
-      const all = topicMatsInit.every((cb) => selMats.includes(Number(cb.dataset.materialId)));
-      const some = topicMatsInit.some((cb) => selMats.includes(Number(cb.dataset.materialId)));
-      if (!topicSelect.checked && some) topicSelect.indeterminate = true;
-      if (all && !topicSelect.checked) {
-        // if all docs checked but topic not, keep indeterminate
-      }
-    }
-
-    const uploadForm = node.querySelector(".upload-form");
-    uploadForm.addEventListener("submit", (e) => uploadMaterial(e, topic.id));
-
-    list.appendChild(node);
+    list.appendChild(buildTopicCard(topics[topicIndex], materialsByTopic[topicIndex] || []));
   }
   syncDashboardCheckboxes();
   restoreTopicPosition(subjectId);
@@ -614,33 +658,49 @@ async function addTopic(e) {
   if (!state.currentSubject || !name) return;
   const btn = form.querySelector('button[type="submit"]');
   const origText = btn ? btn.textContent : "";
-  // ── Instant optimistic ───────────────────────────────────────────────
+  // ── Instant optimistic placeholder, appended at the end where the new
+  // topic will live (topics are ordered by creation), never prepended ──
   const list = document.getElementById("topics-list");
   let placeholder = null;
   if (list) {
-    if (list.querySelector(".empty-state")) list.innerHTML = "";
+    const empty = list.querySelector(".empty-state");
+    if (empty) empty.remove();
     placeholder = document.createElement("div");
     placeholder.className = "topic-card card optimistic-item";
     placeholder.innerHTML = `<div class="topic-head"><h3>${esc(name)} <span class="badge badge-optimistic">Creating ✓</span></h3><span class="badge topic-count">0 files</span></div>`;
     placeholder.style.opacity = "0.72";
-    list.prepend(placeholder);
+    list.appendChild(placeholder);
   }
   form.reset();
-  if (btn) { btn.disabled = true; btn.textContent = "Created ✓"; }
+  if (btn) { btn.disabled = true; btn.textContent = "Creating…"; }
   showInstantToast(`Topic “${name}” created — syncing in background`);
-  setTimeout(() => { if (btn) { btn.disabled = false; btn.textContent = origText; } }, 650);
-  // background
   try {
-    await api(`${API}/topics/`, {
+    const created = await api(`${API}/topics/`, {
       method: "POST",
       headers: { ...opts_headers(), "Content-Type": "application/json" },
       body: JSON.stringify({ name, subject: state.currentSubject.id }),
     });
-    if (placeholder) placeholder.remove();
-    await loadTopics(state.currentSubject.id);
+    if (created && created.id) {
+      // Swap the placeholder for the real card in place — NO loadTopics()
+      // reload (that wiped and rebuilt every topic card, killing any
+      // upload in progress, flickering the list and jumping scroll).
+      const node = buildTopicCard(created, []);
+      if (placeholder && placeholder.isConnected) placeholder.replaceWith(node);
+      else if (list) list.appendChild(node);
+      if (typeof state.currentSubject.topic_count === "number") {
+        state.currentSubject.topic_count += 1;
+      }
+      syncDashboardCheckboxes();
+      scrollCardIntoViewIfNeeded(list?.querySelector(`.topic-card[data-topic-id="${created.id}"]`));
+    } else {
+      if (placeholder) placeholder.remove();
+      await loadTopics(state.currentSubject.id);
+    }
   } catch (err) {
     if (placeholder) { placeholder.querySelector(".badge-optimistic").textContent = "Failed"; placeholder.classList.add("optimistic-failed"); }
     showInstantToast(`Could not create topic: ${err.message}`, "error");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = origText; }
   }
 }
 
