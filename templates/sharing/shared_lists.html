@@ -158,7 +158,7 @@
             {% for doc in tg.docs %}
             <label class="doc-option">
               <input type="checkbox" class="shared-selection-checkbox shared-received-check share-child-check doc-check"
-                     value="{{ doc.pk }}" data-material-id="{{ doc.pk }}" data-share-id="{{ doc.share_pk }}"
+                     value="{{ doc.pk }}" data-material-id="{{ doc.pk }}" data-share-id="{{ doc.all_share_ids|default:doc.share_pk }}"
                      data-topic-id="{{ tg.topic.pk }}" data-group-key="{{ group.key }}">
               <span class="doc-icon">{{ doc.icon }}</span>
               <span class="doc-title">{{ doc.title }}</span>

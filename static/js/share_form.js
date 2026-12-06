@@ -169,29 +169,43 @@ function showInstantToastShare(msg, tone = "success") {
   requestAnimationFrame(() => el.classList.add("is-visible"));
   setTimeout(() => { el.classList.remove("is-visible"); setTimeout(() => el.remove(), 280); }, 4500);
 }
-document.getElementById("share-form").addEventListener("submit", (e) => {
-  if (!selected.size) {
-    e.preventDefault();
-    document.getElementById("pick-hint").textContent =
-      "Add at least one person before sharing.";
-    document.getElementById("pick-hint").classList.add("hint-error");
-    input.focus();
-    return;
-  }
-  // Instant redirect: complete sharing in background, return to previous page immediately
+document.getElementById("share-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const form = e.target;
-  // The documents are being shared — drop the dashboard's remembered
-  // selection so the page we return to is not still ticked.
-  if (form.dataset.clearBubbleSelection) {
-    try { localStorage.removeItem("studyhub:bubble-selection"); } catch (_) {}
+  const hint = document.getElementById("pick-hint");
+  function failHint(message, focusEl) {
+    if (hint) {
+      hint.textContent = message;
+      hint.classList.add("hint-error");
+    }
+    if (focusEl) focusEl.focus();
   }
-  const btn = form.querySelector('button[type="submit"]');
-  if (btn) { btn.disabled = true; btn.textContent = "Shared ✓"; btn.style.opacity = "0.85"; }
-  showInstantToastShare(`Sharing with ${selected.size} ${selected.size===1?"person":"people"} — queued, finishing in background…`);
 
-  const formData = new FormData(form);
-  const action = form.action;
+  if (!selected.size) {
+    failHint("Add at least one person before sharing.", input);
+    return;
+  }
+
+  // Validate the password client-side too: the old handler fired the
+  // request in the background, never read the response, and redirected
+  // anyway — so a mismatch silently lost the share while looking done.
+  const passwordEl = form.querySelector('input[name="password"]');
+  const confirmEl = form.querySelector('input[name="password_confirm"]');
+  const password = passwordEl ? passwordEl.value : "";
+  const confirm = confirmEl ? confirmEl.value : "";
+  if (password && password.length < 4) {
+    failHint("Password must be at least 4 characters.", passwordEl);
+    return;
+  }
+  if (password !== confirm) {
+    failHint("Passwords do not match.", confirmEl || passwordEl);
+    return;
+  }
+
+  const btn = form.querySelector('button[type="submit"]');
+  const origText = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "Sharing…"; btn.style.opacity = "0.85"; }
+
   // Previous page where user was (dashboard, shared-lists, etc.) – fallback to dashboard
   let prev = "/dashboard/";
   try {
@@ -204,22 +218,31 @@ document.getElementById("share-form").addEventListener("submit", (e) => {
     }
   } catch (_) {}
 
-  // Background POST – keepalive so it survives the instant navigation
+  // One request, and only leave on success. (Previously two duplicate
+  // submissions were fired and the response was ignored, so validation
+  // errors were invisible and the share was silently lost.)
   try {
-    fetch(action, {
+    const res = await fetch(form.action, {
       method: "POST",
-      body: formData,
+      body: new FormData(form),
       credentials: "same-origin",
-      keepalive: true,
       headers: { "X-Requested-With": "fetch" }
-    }).catch(() => {});
-    // Also try sendBeacon as fallback for very quick unload
-    if (navigator.sendBeacon) {
-      // sendBeacon will be second attempt; server is idempotent via get_or_create
-      try { navigator.sendBeacon(action, formData); } catch(_) {}
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      const detail = (data.errors && data.errors.length ? data.errors.join(" ") : "") || data.message || "Could not share. Check the form and try again.";
+      throw new Error(detail);
     }
-  } catch (_) {}
-
-  // Instant redirect – user doesn't stare at share page
-  setTimeout(() => { window.location.href = prev; }, 140);
+    // The documents are shared — drop the dashboard's remembered
+    // selection so the page we return to is not still ticked.
+    if (form.dataset.clearBubbleSelection) {
+      try { localStorage.removeItem("studyhub:bubble-selection"); } catch (_) {}
+    }
+    showInstantToastShare(data.message || "Shared ✓");
+    window.location.href = prev;
+  } catch (err) {
+    if (btn) { btn.disabled = false; btn.textContent = origText; btn.style.opacity = ""; }
+    failHint(err.message || "Could not share. Try again.", null);
+    showInstantToastShare(err.message || "Could not share. Try again.", "error");
+  }
 });

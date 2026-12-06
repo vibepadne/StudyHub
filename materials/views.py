@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import re
 import uuid
@@ -8,6 +9,7 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
 from django.core.files.base import File
 from django.db.models import Count, Prefetch, Q
+from django.core.files.storage import default_storage
 from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -32,6 +34,8 @@ from .models import (
 )
 from .serializers import MaterialSerializer, SubjectSerializer, TopicSerializer
 from .signals import index_material
+
+logger = logging.getLogger(__name__)
 
 AI_NOT_CONFIGURED_DEFAULT = (
     "AI assistant isn't configured yet. Add GEMINI_API_KEY to the .env file "
@@ -70,6 +74,18 @@ class SubjectViewSet(viewsets.ModelViewSet):
                 profile = share.shared_with.profile
             except Exception:
                 profile = None
+            # Current shares are material-level (documents are shared, not
+            # subject/topic names), so derive kind/topic from whichever FK
+            # is set — dereferencing share.topic for a material share used
+            # to crash this endpoint (topic is None).
+            if share.subject_id:
+                kind, topic_name, material_title = "subject", "", ""
+            elif share.topic_id:
+                kind, topic_name, material_title = "topic", share.topic.name, ""
+            else:
+                kind = "material"
+                topic_name = share.material.topic.name if share.material else ""
+                material_title = share.material.title if share.material else ""
             data.append(
                 {
                     "share_id": share.pk,
@@ -77,8 +93,9 @@ class SubjectViewSet(viewsets.ModelViewSet):
                     "username": share.shared_with.username,
                     "full_name": profile.full_name if profile else "",
                     "avatar": profile.avatar.url if profile and profile.avatar else "",
-                    "kind": "subject" if share.subject_id else "topic",
-                    "topic_name": "" if share.subject_id else share.topic.name,
+                    "kind": kind,
+                    "topic_name": topic_name,
+                    "material_title": material_title,
                     "has_password": bool(share.password),
                     "shared_at": share.created_at.strftime("%b %d, %Y"),
                 }
@@ -365,12 +382,12 @@ def share_create(request, kind, subject_id=None, topic_id=None):
             created = skipped = 0
             newly_shared_materials = set()
             # Use provided title or default to subject/topic name
-            group_title = title or f"{target.name} documents" if hasattr(target, 'name') else f"{target.title} documents"
-            # Generate password_group for title grouping even without password
-            password_group = uuid.uuid4() if len(materials_to_share) > 1 or title else (uuid.uuid4() if password else None)
-            # If no password_group but title exists, still need group for title
-            if title and not password_group:
-                password_group = uuid.uuid4()
+            group_title = title or f"{target.name} documents"
+            # Every sharing action is its own collection (batch), even a
+            # single unprotected document: without a batch id, separate
+            # actions that happen to share a generated title merged into
+            # one collection in the shared lists.
+            password_group = uuid.uuid4()
             for material in materials_to_share:
                 for user in recipients:
                     share, was_created = SharedAccess.objects.get_or_create(
@@ -442,9 +459,15 @@ def bubble_share(request):
         elif password != confirm: errors.append("Passwords do not match.")
         if not recipients: errors.append("Pick at least one person to share with.")
         if not errors:
-            # Group all documents shared at once, even without password, for title grouping
-            password_group = uuid.uuid4() if (password or title or len(all_materials) > 1) else None
-            group_title = title or f"Shared documents ({len(all_materials)} files)"
+            # Every bubble-share action is its own collection (batch), even
+            # a single unprotected document — otherwise separate actions
+            # with the same generated title merged into one collection.
+            password_group = uuid.uuid4()
+            group_title = title or (
+                "Shared document"
+                if len(all_materials) == 1
+                else f"Shared documents ({len(all_materials)} files)"
+            )
             created = skipped = 0
             newly_shared_materials = set()
             for material in all_materials:
@@ -947,6 +970,22 @@ def shared_combine(request):
     )
     denied = len(wanted) - len(materials)
 
+    # Skip documents whose bytes are no longer in storage up front: copying
+    # one used to raise mid-loop, aborting the whole combine (500) after
+    # some documents — and the new subject/topic — had already been created.
+    usable = []
+    for material in materials:
+        try:
+            exists = bool(material.file.name) and default_storage.exists(material.file.name)
+        except Exception:
+            exists = False
+        if exists:
+            usable.append(material)
+        else:
+            denied += 1
+            logger.warning("Skipping combine for material %s: file missing in storage", material.pk)
+    materials = usable
+
     errors = []
     dest_spec = None
     if request.POST.get("destination") == "existing":
@@ -987,27 +1026,49 @@ def shared_combine(request):
         )
         return redirect("shared-lists")
 
+    created_subject = None
+    subject_created = topic_created = False
     if "topic" in dest_spec:
         dest_topic = dest_spec["topic"]
     else:
         spec = dest_spec
-        subject, _ = Subject.objects.get_or_create(
+        created_subject, subject_created = Subject.objects.get_or_create(
             owner=request.user,
             name=spec["name"],
             class_level=spec["class_level"],
             defaults={"color": spec["color"] if spec["color"].startswith("#") else "#6366f1"},
         )
-        dest_topic, _ = Topic.objects.get_or_create(
+        subject = created_subject
+        dest_topic, topic_created = Topic.objects.get_or_create(
             subject=subject,
             name=spec["topic_name"],
             defaults={"order": subject.topics.count()},
         )
 
+    copied = 0
     for material in materials:
-        _copy_material(material, dest_topic, request.user)
+        try:
+            _copy_material(material, dest_topic, request.user)
+            copied += 1
+        except Exception:
+            logger.exception("Failed to copy shared material %s while combining", material.pk)
+            denied += 1
+
+    if not copied:
+        # No documents landed: remove a destination created for nothing.
+        if subject_created and created_subject is not None:
+            created_subject.delete()
+        elif topic_created:
+            dest_topic.delete()
+        messages.error(
+            request,
+            "Nothing combined \u2014 the selected documents could not be copied. "
+            "Try again, or pick different documents.",
+        )
+        return redirect("shared-lists")
 
     msg = (
-        f"Copied {len(materials)} document{'s' if len(materials) != 1 else ''} into "
+        f"Copied {copied} document{'s' if copied != 1 else ''} into "
         f"\u201c{dest_topic.subject.name} \u2192 {dest_topic.name}\u201d. "
         "Find it under My Subjects."
     )
@@ -1481,7 +1542,10 @@ def protected_media(request, path):
     # Public avatars - allow any authenticated user; anon gets 404 to avoid enumeration
     # Actually avatars are shown in share lists (need to be visible to any logged-in user)
     if path.startswith("avatars/"):
-        # Allow if user is authenticated or if fetching own avatar? For simplicity allow all
+        # Avatars are displayed to logged-in users (share lists, nav);
+        # anonymous requests get a 404 so they can't be enumerated.
+        if not request.user.is_authenticated:
+            raise Http404
         return serve(path)
 
     # For material files, enforce permission

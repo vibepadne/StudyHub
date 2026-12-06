@@ -497,7 +497,7 @@ function renderAccessList() {
         ${avatar}
         <strong>${esc(displayName)}</strong>
         <span class="muted">@${esc(p.username)}</span>
-        <span class="badge">${p.kind === "subject" ? "whole subject" : `topic: ${esc(p.topic_name)}`}</span>
+        <span class="badge">${p.kind === "subject" ? "whole subject" : p.kind === "material" ? `document: ${esc(p.material_title || "")}` : `topic: ${esc(p.topic_name)}`}</span>
         ${p.has_password ? '<span class="badge badge-lock">&#128274;</span>' : ""}
         <span class="muted">${esc(p.shared_at)}</span>
       </div>

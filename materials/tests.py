@@ -1482,6 +1482,100 @@ class DashboardNoReloadGlitchTests(TestCase):
 
 
 @override_settings(MEDIA_ROOT=TEMP_MEDIA)
+class SharedLogicRegressionTests(TestCase):
+    """Regression tests for logical errors found in the sharing feature."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user("shareowner2", password="test12345")
+        self.recipient = User.objects.create_user("sharerecv2", password="test12345")
+        self.subject = Subject.objects.create(
+            owner=self.owner, name="Sharing", class_level="G1"
+        )
+        self.topic = Topic.objects.create(subject=self.subject, name="Waves")
+        self.doc = Material.objects.create(
+            topic=self.topic,
+            owner=self.owner,
+            title="Wave notes",
+            file=SimpleUploadedFile("waves.txt", b"waves"),
+            file_type="doc",
+        )
+
+    def test_subject_access_endpoint_handles_material_shares(self):
+        # Current shares are material-level; the access endpoint used to
+        # dereference share.topic.name (None for these) and 500, and
+        # mislabelled the share kind as a topic.
+        SharedAccess.objects.create(
+            shared_by=self.owner, shared_with=self.recipient, material=self.doc
+        )
+        self.client.force_login(self.owner)
+        response = self.client.get(f"/api/subjects/{self.subject.pk}/access/")
+        self.assertEqual(response.status_code, 200, response.content[:300])
+        [entry] = response.json()
+        self.assertEqual(entry["kind"], "material")
+        self.assertEqual(entry["topic_name"], "Waves")
+        self.assertEqual(entry["material_title"], "Wave notes")
+
+    def test_combine_skips_material_whose_file_is_missing(self):
+        import os
+
+        SharedAccess.objects.create(
+            shared_by=self.owner, shared_with=self.recipient, topic=self.topic
+        )
+        bad = Material.objects.create(
+            topic=self.topic,
+            owner=self.owner,
+            title="Missing file doc",
+            file=SimpleUploadedFile("gone.txt", b"gone"),
+            file_type="doc",
+        )
+        os.remove(os.path.join(TEMP_MEDIA, bad.file.name))
+        self.client.force_login(self.recipient)
+        response = self.client.post(
+            reverse("shared-combine"),
+            {
+                "material_ids": f"{self.doc.pk},{bad.pk}",
+                "destination": "new",
+                "subject_name": "Combined rescue",
+                "class_level": "G1",
+            },
+        )
+        self.assertEqual(response.status_code, 302, response.content[:300])
+        subject = Subject.objects.get(owner=self.recipient, name="Combined rescue")
+        titles = list(
+            Material.objects.filter(topic__subject=subject).values_list("title", flat=True)
+        )
+        self.assertEqual(titles, ["Wave notes"])
+
+    def test_single_unprotected_share_still_gets_a_batch_group(self):
+        # Without a password_group, separate single-document shares with
+        # the same generated title merged into one collection downstream.
+        self.client.force_login(self.owner)
+        response = self.client.post(
+            reverse("share-subject", args=[self.subject.pk]),
+            {
+                "recipient_ids": str(self.recipient.pk),
+                "password": "",
+                "password_confirm": "",
+                "title": "",
+            },
+        )
+        self.assertEqual(response.status_code, 302, response.content[:300])
+        share = SharedAccess.objects.get(material=self.doc)
+        self.assertIsNotNone(share.password_group)
+
+    def test_share_form_js_sends_once_and_checks_response(self):
+        from django.contrib.staticfiles import finders
+
+        with open(finders.find("js/share_form.js"), encoding="utf-8") as handle:
+            js = handle.read()
+        # The old handler fired fetch + sendBeacon (duplicate POSTs) and
+        # redirected after 140ms without ever reading the response, so
+        # validation failures looked like successful shares.
+        self.assertNotIn("sendBeacon", js)
+        self.assertIn("if (!res.ok", js)
+
+
+@override_settings(MEDIA_ROOT=TEMP_MEDIA)
 class UploadValidationTests(TestCase):
     """Uploads are validated before they reach storage (Vercel-safe)."""
 
@@ -1607,6 +1701,25 @@ class ProtectedMediaServingTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("attachment", response["Content-Disposition"])
         self.assertEqual(response.headers.get("Content-Security-Policy"), "sandbox")
+
+    def test_anonymous_cannot_fetch_avatar_media(self):
+        # Avatars are shown to logged-in users in share lists; anonymous
+        # requests must get a 404 (the documented intent) instead of the
+        # file, which allowed avatar enumeration.
+        from django.contrib.auth.models import AnonymousUser
+        from django.core.files.base import ContentFile
+        from django.http import Http404
+        from django.test import RequestFactory
+
+        from materials.storage import DatabaseStorage
+
+        from .views import protected_media
+
+        DatabaseStorage().save("avatars/me.png", ContentFile(b"png-bytes"))
+        request = RequestFactory().get("/media/avatars/me.png")
+        request.user = AnonymousUser()
+        with self.assertRaises(Http404):
+            protected_media(request, "avatars/me.png")
 
     def test_database_storage_url_quotes_filenames(self):
         from materials.storage import DatabaseStorage
