@@ -162,6 +162,7 @@
                      data-topic-id="{{ tg.topic.pk }}" data-group-key="{{ group.key }}">
               <span class="doc-icon">{{ doc.icon }}</span>
               <span class="doc-title">{{ doc.title }}</span>
+              {% if doc.transfer_status == "transferred" %}<span class="badge">in your Drive</span>{% elif doc.transfer_status == "queued" or doc.transfer_status == "transferring" %}<span class="badge">copying to your Drive…</span>{% elif doc.transfer_status == "failed" %}<span class="badge">Drive copy failed</span>{% elif doc.transfer_status == "pending_connection" %}<span class="badge">connect Drive to receive</span>{% endif %}
             </label>
             {% endfor %}
           </div>
@@ -258,4 +259,5 @@
 
 {% block scripts %}
 <script src="{% static 'js/shared_lists.js' %}?v=32"></script>
+{% if has_pending_transfers %}<script src="{% static 'js/cloud_transfers.js' %}?v=1"></script>{% endif %}
 {% endblock %}

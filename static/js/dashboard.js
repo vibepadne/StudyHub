@@ -619,6 +619,10 @@ function buildTopicCard(topic, materials) {
 
   const uploadForm = node.querySelector(".upload-form");
   uploadForm.addEventListener("submit", (e) => uploadMaterial(e, topic.id));
+  const pickerForm = node.querySelector(".drive-picker-form");
+  if (pickerForm) {
+    pickerForm.addEventListener("submit", (e) => importMaterialFromDrive(e, topic.id, topicCard));
+  }
   const urlUploadForm = node.querySelector(".url-upload-form");
   if (urlUploadForm) {
     urlUploadForm.addEventListener("submit", (e) => uploadFromUrl(e, topic.id));
@@ -769,6 +773,155 @@ function materialListItem(m, topicId, topicCard) {
   return li;
 }
 
+// PUT a file straight to a Google resumable-upload session URL (created by
+// the server with the user's Drive token — the token itself never reaches
+// the browser). Resolves with the Drive file resource on completion.
+function putFileToUploadSession(file, uploadUrl, badge) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", uploadUrl);
+    xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+    if (file.size > 0) {
+      // Single-chunk resumable upload: Google expects the byte range.
+      xhr.setRequestHeader("Content-Range", `bytes 0-${file.size - 1}/${file.size}`);
+    }
+    if (badge && xhr.upload) {
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && event.total) {
+          badge.textContent = `Uploading ${Math.round((event.loaded / event.total) * 100)}%…`;
+        }
+      };
+    }
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(xhr.responseText || "{}"));
+        } catch (err) {
+          resolve({});
+        }
+      } else {
+        reject(new Error(`Google Drive upload failed (${xhr.status}).`));
+      }
+    };
+    xhr.onerror = () => reject(new Error("Google Drive upload failed — check your connection and try again."));
+    xhr.send(file);
+  });
+}
+
+async function uploadFileToDrive(file, topicId, title, badge) {
+  const session = await api("/cloud/google/upload-session/", {
+    method: "POST",
+    headers: { ...opts_headers(), "Content-Type": "application/json" },
+    body: JSON.stringify({
+      topic_id: topicId,
+      filename: file.name,
+      size: file.size,
+      mime_type: file.type || "",
+    }),
+  });
+  const meta = await putFileToUploadSession(file, session.upload_url, badge);
+  if (!meta || !meta.id) throw new Error("Google Drive didn't confirm the upload.");
+  return api("/cloud/google/upload-complete/", {
+    method: "POST",
+    headers: { ...opts_headers(), "Content-Type": "application/json" },
+    body: JSON.stringify({ topic_id: topicId, file_id: meta.id, title: title || "" }),
+  });
+}
+
+function loadPickerApi() {
+  return new Promise((resolve, reject) => {
+    if (window.google && window.google.picker) return resolve();
+    if (!window.gapi) return reject(new Error("Google Picker didn't load. Check your connection and try again."));
+    window.gapi.load("picker", { callback: resolve, onerror: () => reject(new Error("Google Picker didn't load.")) });
+  });
+}
+
+// Import files already in the user's Drive via the Google Picker: the picker
+// hands us file IDs only; the server copies them into this topic's Drive
+// folder and registers them as materials.
+async function importMaterialFromDrive(e, topicId, topicCard) {
+  e.preventDefault();
+  const form = e.target;
+  const btn = form.querySelector('button[type="submit"]');
+  const origText = btn ? btn.textContent : "";
+  if (!window.GOOGLE_DRIVE_CONNECTED) {
+    showInstantToast("Connect Google Drive first (Profile → Google Drive).", "error");
+    return;
+  }
+  if (!window.GOOGLE_CLIENT_ID || !window.GOOGLE_PICKER_API_KEY) {
+    showInstantToast("Google Drive import isn't configured on this server yet.", "error");
+    return;
+  }
+  if (state.currentSubject) rememberTopic(state.currentSubject.id, topicId);
+  const ul = topicCard?.querySelector(".material-list");
+  const countBadge = topicCard?.querySelector(".topic-count");
+  const finish = () => {
+    if (btn) { btn.disabled = false; btn.textContent = origText; }
+  };
+  if (btn) { btn.disabled = true; btn.textContent = "Opening Drive…"; }
+  const tokenClient = window.google.accounts.oauth2.initTokenClient({
+    client_id: window.GOOGLE_CLIENT_ID,
+    scope: "https://www.googleapis.com/auth/drive.file",
+    callback: async (tokenResponse) => {
+      if (!tokenResponse || tokenResponse.error) {
+        showInstantToast("Google sign-in was cancelled.", "error");
+        finish();
+        return;
+      }
+      try {
+        await loadPickerApi();
+      } catch (err) {
+        showInstantToast(err.message, "error");
+        finish();
+        return;
+      }
+      const picker = new window.google.picker.PickerBuilder()
+        .setOAuthToken(tokenResponse.access_token)
+        .setDeveloperKey(window.GOOGLE_PICKER_API_KEY)
+        .addView(window.google.picker.ViewId.DOCS)
+        .setCallback(async (data) => {
+          if (!data || data.action !== window.google.picker.Action.PICKED) {
+            finish();
+            return;
+          }
+          const ids = (data.docs || []).map((d) => d.id).filter(Boolean);
+          if (!ids.length) { finish(); return; }
+          if (btn) btn.textContent = "Importing…";
+          try {
+            const result = await api("/cloud/google/import/", {
+              method: "POST",
+              headers: { ...opts_headers(), "Content-Type": "application/json" },
+              body: JSON.stringify({ topic_id: topicId, file_ids: ids }),
+            });
+            const created = result.created || [];
+            created.forEach((m) => {
+              if (ul) {
+                const empty = ul.querySelector(".muted");
+                if (empty && empty.textContent.includes("No files")) empty.remove();
+                ul.appendChild(materialListItem(m, topicId, topicCard));
+              }
+            });
+            if (countBadge && created.length) {
+              const match = countBadge.textContent.match(/\d+/);
+              const next = (match ? parseInt(match[0], 10) : 0) + created.length;
+              countBadge.textContent = `${next} file${next === 1 ? "" : "s"}`;
+            }
+            (result.errors || []).forEach((msg) => showInstantToast(msg, "error"));
+            if (created.length) showInstantToast(created.length === 1 ? "File imported from Drive ✓" : `${created.length} files imported from Drive ✓`);
+            syncDashboardCheckboxes();
+          } catch (err) {
+            showInstantToast(`Import failed: ${err.message}`, "error");
+          } finally {
+            finish();
+          }
+        })
+        .build();
+      picker.setVisible(true);
+    },
+  });
+  tokenClient.requestAccessToken();
+}
+
 async function uploadMaterial(e, topicId) {
   e.preventDefault();
   const form = e.target;
@@ -795,9 +948,6 @@ async function uploadMaterial(e, topicId) {
     if (!file.size) {
       badge = "Empty file";
       problem = "The file is empty.";
-    } else if (file.size > MAX_UPLOAD_BYTES) {
-      badge = "Too large";
-      problem = `“${file.name}” is ${(file.size / (1024 * 1024)).toFixed(1)} MB — the limit here is ${MAX_UPLOAD_MB} MB. Compress it or split it into smaller files.`;
     }
     li.innerHTML = `<label class="bubble-material-check"><input type="checkbox" disabled></label><a href="#"><span class="file-chip">…</span> ${esc(file.name)} <span class="badge badge-optimistic">${badge}</span></a>`;
     if (problem) {
@@ -832,11 +982,17 @@ async function uploadMaterial(e, topicId) {
     const badge = li.querySelector(".badge-optimistic");
     if (badge) badge.textContent = "Uploading…";
     try {
-      const fd = new FormData();
-      fd.append("file", file, file.name);
-      fd.append("topic", topicId);
-      if (title && files.length === 1) fd.append("title", title);
-      const created = await api(`${API}/materials/`, { method: "POST", body: fd });
+      if (!window.GOOGLE_DRIVE_CONNECTED) {
+        throw new Error("Connect Google Drive first (Profile → Google Drive) — your documents are stored in your Drive.");
+      }
+      // Direct-to-Google resumable upload: bytes go browser → Drive, so
+      // there is no server size cap — your Drive quota is the only limit.
+      const created = await uploadFileToDrive(
+        file,
+        topicId,
+        title && files.length === 1 ? title : "",
+        badge
+      );
       uploaded += 1;
       if (created && created.id && li.parentNode) {
         li.replaceWith(materialListItem(created, topicId, topicCard));

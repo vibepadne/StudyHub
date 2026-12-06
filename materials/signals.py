@@ -42,11 +42,15 @@ def index_material_on_save(sender, instance, **kwargs):
     # Vercel: a full blob load) for unrelated writes such as a title-only
     # update or the converted-PDF bookkeeping save. Only file changes count.
     update_fields = kwargs.get("update_fields")
-    if update_fields is not None and not ({"file", "converted_pdf"} & set(update_fields)):
+    file_fields = {"file", "converted_pdf", "external_file_id", "converted_external_file_id"}
+    if update_fields is not None and not (file_fields & set(update_fields)):
         return
     if getattr(settings, "ON_VERCEL", False):
         try:
-            size = instance.file.size if instance.file else 0
+            if instance.is_cloud:
+                size = instance.external_size or 0
+            else:
+                size = instance.file.size if instance.file else 0
         except Exception:
             size = 0
         if size and size > SYNC_INDEX_MAX_BYTES_ON_VERCEL:

@@ -12,7 +12,7 @@ from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_GET, require_POST
 
-from materials.models import Subject
+from materials.models import Material, Subject
 
 from .forms import ProfileForm, UsernameChangeForm
 from .models import Profile
@@ -117,6 +117,12 @@ def dashboard(request, subject_id=None):
             # Lets dashboard.js reject oversize files before uploading
             # (on Vercel the 4.5 MB platform limit would otherwise 413).
             "max_upload_bytes": getattr(settings, "MAX_UPLOAD_BYTES", 50 * 1024 * 1024),
+            "google_drive_connected": hasattr(request.user, "cloud_account"),
+            "google_drive_configured": bool(
+                getattr(settings, "GOOGLE_DRIVE_CLIENT_ID", "")
+            ),
+            "google_client_id": getattr(settings, "GOOGLE_DRIVE_CLIENT_ID", ""),
+            "google_picker_api_key": getattr(settings, "GOOGLE_PICKER_API_KEY", ""),
         },
     )
 
@@ -156,11 +162,20 @@ def _profile_context(request, profile_form=None, username_form=None, password_fo
         for fname in ("old_password", "new_password1", "new_password2"):
             if fname in password_form.fields:
                 password_form.fields[fname].widget.attrs.pop("autofocus", None)
+    local_material_count = Material.objects.filter(
+        owner=request.user
+    ).exclude(storage_provider="google_drive").count()
     return {
         "profile": profile_obj,
         "form": profile_form or ProfileForm(instance=profile_obj),
         "username_form": username_form or UsernameChangeForm(instance=request.user),
         "password_form": password_form,
+        "cloud_account": getattr(request.user, "cloud_account", None),
+        "google_drive_configured": bool(
+            getattr(settings, "GOOGLE_DRIVE_CLIENT_ID", "")
+            and getattr(settings, "GOOGLE_DRIVE_CLIENT_SECRET", "")
+        ),
+        "local_material_count": local_material_count,
     }
 
 

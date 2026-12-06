@@ -47,6 +47,17 @@ urlpatterns = [
     path("share/topic/<int:topic_id>/", material_views.share_create, kwargs={"kind": "topic"}, name="share-topic"),
     path("share/bubble/", material_views.bubble_share, name="bubble-share"),
 
+    # ── Google Drive (cloud document storage) ───────────────────────────────
+    path("integrations/google/connect/", material_views.google_connect, name="google-connect"),
+    path("integrations/google/callback/", material_views.google_callback, name="google-callback"),
+    path("integrations/google/disconnect/", material_views.google_disconnect, name="google-disconnect"),
+    path("integrations/google/migrate/", material_views.google_migrate, name="google-migrate"),
+    path("cloud/google/upload-session/", material_views.google_upload_session, name="google-upload-session"),
+    path("cloud/google/upload-complete/", material_views.google_upload_complete, name="google-upload-complete"),
+    path("cloud/google/import/", material_views.google_import, name="google-import"),
+    path("materials/<int:material_id>/stream/", material_views.material_stream, name="material-stream"),
+    path("shared/transfers/process/", material_views.transfer_process, name="transfer-process"),
+
     path("shared/", material_views.shared_lists, name="shared-lists"),
     path("shared/combined/", material_views.shared_combined, name="shared-combined"),
     path("shared/combine/", material_views.shared_combine, name="shared-combine"),

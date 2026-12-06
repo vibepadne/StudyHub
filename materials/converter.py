@@ -1,6 +1,5 @@
 import logging
 import os
-import shutil
 import tempfile
 import uuid
 from pathlib import Path
@@ -13,20 +12,45 @@ WD_FORMAT_PDF = 17
 PP_FORMAT_PDF = 32
 
 
-def _materialize(field, directory):
-    """Copy a FieldFile's bytes to a local temp path for COM automation."""
-    suffix = Path(field.name).suffix or ""
+def _materialize(material, directory):
+    """Copy a material's bytes to a local temp path for COM automation.
+
+    Works for local files and Google Drive materials alike (Drive bytes are
+    streamed to the temp file, never stored by StudyHub).
+    """
+    from .material_files import copy_material_to_path
+
+    suffix = Path(material.source_name).suffix or ""
     path = os.path.join(directory, f"source{suffix}")
-    with field.open("rb") as src, open(path, "wb") as dst:
-        shutil.copyfileobj(src, dst)
+    copy_material_to_path(material, path, converted=False)
     return path
 
 
 def _store_converted(material, pdf_path):
-    """Save a converted PDF through the configured storage backend."""
+    """Store a converted PDF: back into the owner's Drive folder for cloud
+    materials, or through the configured storage backend for legacy ones."""
     with open(pdf_path, "rb") as handle:
-        name = f"converted/{uuid.uuid4().hex}.pdf"
-        material.converted_pdf.save(name, ContentFile(handle.read()), save=False)
+        data = handle.read()
+    if material.is_cloud:
+        from .google_drive import drive_client_for, ensure_topic_folder
+        from .material_files import cloud_account_for
+
+        stem = Path(material.source_name).stem or "converted"
+
+        account = cloud_account_for(material)
+        client = drive_client_for(account)
+        folder_id = ensure_topic_folder(material.topic)
+        meta = client.upload_bytes_to_folder(
+            data, f"{stem}.pdf", folder_id, content_type="application/pdf"
+        )
+        material.converted_external_file_id = meta.get("id", "")
+        material.converted_external_name = meta.get("name", f"{stem}.pdf")
+        material.save(
+            update_fields=["converted_external_file_id", "converted_external_name"]
+        )
+        return material.converted_external_file_id
+    name = f"converted/{uuid.uuid4().hex}.pdf"
+    material.converted_pdf.save(name, ContentFile(data), save=False)
     material.save(update_fields=["converted_pdf"])
     return material.converted_pdf
 
@@ -38,8 +62,8 @@ def convert_doc_to_pdf(material):
     Conversion is best-effort: MS Word is Windows-only, so it is simply
     skipped on Linux/Vercel and in CI.
     """
-    if material.converted_pdf:
-        return material.converted_pdf
+    if material.converted_pdf or material.converted_external_file_id:
+        return material.converted_pdf or material.converted_external_file_id
     if os.name != "nt":
         # MS Office COM automation only exists on Windows; fail fast on
         # Linux/Vercel instead of paying an import attempt per material.
@@ -56,9 +80,9 @@ def convert_doc_to_pdf(material):
     word = None
     doc = None
     with tempfile.TemporaryDirectory() as workdir:
-        src_abs = _materialize(material.file, workdir)
-        out_abs = os.path.join(workdir, f"{uuid.uuid4().hex}.pdf")
         try:
+            src_abs = _materialize(material, workdir)
+            out_abs = os.path.join(workdir, f"{uuid.uuid4().hex}.pdf")
             pythoncom.CoInitialize()
             word = win32com.client.DispatchEx("Word.Application")
             word.Visible = False
@@ -89,8 +113,8 @@ def convert_ppt_to_pdf(material):
 
     Returns the saved converted_pdf FileField path, or None on failure.
     """
-    if material.converted_pdf:
-        return material.converted_pdf
+    if material.converted_pdf or material.converted_external_file_id:
+        return material.converted_pdf or material.converted_external_file_id
     if os.name != "nt":
         return None
 
@@ -105,9 +129,9 @@ def convert_ppt_to_pdf(material):
     ppt = None
     pres = None
     with tempfile.TemporaryDirectory() as workdir:
-        src_abs = _materialize(material.file, workdir)
-        out_abs = os.path.join(workdir, f"{uuid.uuid4().hex}.pdf")
         try:
+            src_abs = _materialize(material, workdir)
+            out_abs = os.path.join(workdir, f"{uuid.uuid4().hex}.pdf")
             pythoncom.CoInitialize()
             ppt = win32com.client.DispatchEx("PowerPoint.Application")
             pres = ppt.Presentations.Open(

@@ -24,6 +24,15 @@ dotenv.load_dotenv(BASE_DIR / ".env")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.0-flash")
 
+# Google Drive (cloud document storage). All documents live in each user's
+# own Drive under StudyHub/My Documents and StudyHub/Shared; the server only
+# keeps file references. GOOGLE_TOKEN_ENCRYPTION_KEY encrypts stored OAuth
+# refresh tokens (any secret works — it is stretched into a Fernet key).
+GOOGLE_DRIVE_CLIENT_ID = os.environ.get("GOOGLE_DRIVE_CLIENT_ID", "")
+GOOGLE_DRIVE_CLIENT_SECRET = os.environ.get("GOOGLE_DRIVE_CLIENT_SECRET", "")
+GOOGLE_PICKER_API_KEY = os.environ.get("GOOGLE_PICKER_API_KEY", "")
+GOOGLE_TOKEN_ENCRYPTION_KEY = os.environ.get("GOOGLE_TOKEN_ENCRYPTION_KEY", "")
+
 ON_VERCEL = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
 
 

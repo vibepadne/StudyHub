@@ -10,7 +10,7 @@ from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
 from . import ai
-from .models import Material, SharedAccess, Subject, Topic
+from .models import CloudAccount, Material, SharedAccess, Subject, Topic
 from .views import _collection_key, _group_anchor
 
 TEMP_MEDIA = tempfile.mkdtemp()
@@ -1403,6 +1403,9 @@ class DatabaseStorageTests(TestCase):
             return SimpleNamespace(status_code=404)
 
     def test_upload_and_serve_file_from_database(self):
+        # Legacy local materials (not yet migrated to Drive) still live in
+        # the configured storage backend — DatabaseStorage on Vercel — and
+        # must keep serving through protected_media during migration.
         from .models import StoredBlob
 
         user = User.objects.create_user("dbstorage", password="test12345")
@@ -1410,16 +1413,13 @@ class DatabaseStorageTests(TestCase):
         topic = Topic.objects.create(subject=subject, name="T")
         self.client.force_login(user)
 
-        response = self.client.post(
-            reverse("material-list"),
-            {
-                "file": SimpleUploadedFile("db.txt", b"hello from db"),
-                "topic": topic.pk,
-            },
+        material = Material.objects.create(
+            topic=topic,
+            owner=user,
+            title="db",
+            file=SimpleUploadedFile("db.txt", b"hello from db"),
+            file_type="doc",
         )
-        self.assertEqual(response.status_code, 201, response.content[:300])
-
-        material = Material.objects.get()
         self.assertTrue(StoredBlob.objects.filter(name=material.file.name).exists())
 
         served = self._serve(material, user)
@@ -1625,13 +1625,43 @@ class UploadValidationTests(TestCase):
     def test_indexing_failure_does_not_break_upload(self):
         # Indexing runs from a post_save signal inside the upload request;
         # on Vercel a failure there used to turn a saved file into a 500.
-        with patch(
-            "materials.signals.MaterialTextIndex.objects.update_or_create",
-            side_effect=RuntimeError("db down"),
-        ):
+        # Uploads are now relayed to Google Drive (mocked here) and the
+        # Material is registered cloud-backed.
+        from contextlib import ExitStack
+
+        account = CloudAccount.objects.create(
+            user=self.user, provider_email="uploader@example.com"
+        )
+        account.set_refresh_token("fake-refresh")
+        account.save(update_fields=["refresh_token_encrypted"])
+        fake_drive = SimpleNamespace(
+            upload_bytes_to_folder=lambda data, filename, folder_id, content_type=None: {
+                "id": "drv-notes",
+                "name": filename,
+                "mimeType": "text/plain",
+                "size": str(len(data)),
+            }
+        )
+        with ExitStack() as stack:
+            stack.enter_context(
+                patch(
+                    "materials.signals.MaterialTextIndex.objects.update_or_create",
+                    side_effect=RuntimeError("db down"),
+                )
+            )
+            stack.enter_context(
+                patch("materials.views.drive_client_for", return_value=fake_drive)
+            )
+            stack.enter_context(
+                patch("materials.views.ensure_topic_folder", return_value="folder1")
+            )
             response = self._post("notes.txt", b"hello")
         self.assertEqual(response.status_code, 201, response.content[:300])
         self.assertEqual(Material.objects.count(), 1)
+        material = Material.objects.get()
+        self.assertEqual(material.storage_provider, "google_drive")
+        self.assertEqual(material.external_file_id, "drv-notes")
+        self.assertFalse(material.file)
 
     @override_settings(MAX_UPLOAD_BYTES=12345)
     def test_dashboard_exposes_upload_limit_to_js(self):
@@ -1771,6 +1801,36 @@ class UrlImportTests(TestCase):
         )
         self.topic = Topic.objects.create(subject=self.subject, name="Links")
         self.client.force_login(self.owner)
+        # Imports now forward into the owner's Google Drive (mocked): the
+        # server downloads the link, then uploads to Drive and registers a
+        # cloud-backed Material — nothing is stored locally.
+        self.drive_uploads = []
+
+        def _fake_upload(data, filename, folder_id, content_type=None):
+            self.drive_uploads.append((filename, data, folder_id))
+            return {
+                "id": "drv-import",
+                "name": filename,
+                "mimeType": content_type or "application/pdf",
+                "size": str(len(data)),
+            }
+
+        fake_drive = SimpleNamespace(upload_bytes_to_folder=_fake_upload)
+        drive_patcher = patch(
+            "materials.views.drive_client_for", return_value=fake_drive
+        )
+        drive_patcher.start()
+        self.addCleanup(drive_patcher.stop)
+        folder_patcher = patch(
+            "materials.views.ensure_topic_folder", return_value="folder1"
+        )
+        folder_patcher.start()
+        self.addCleanup(folder_patcher.stop)
+        account = CloudAccount.objects.create(
+            user=self.owner, provider_email="importer@example.com"
+        )
+        account.set_refresh_token("fake-refresh")
+        account.save(update_fields=["refresh_token_encrypted"])
 
     def _post(self, url, **extra):
         data = {"url": url, "topic": self.topic.pk}
@@ -1795,7 +1855,11 @@ class UrlImportTests(TestCase):
         material = Material.objects.get()
         self.assertEqual(material.title, "waves")
         self.assertEqual(material.file_type, "pdf")
-        self.assertEqual(material.file.read(), PDF_BODY)
+        # Bytes went to Google Drive (mocked) — nothing stored locally.
+        self.assertEqual(material.storage_provider, "google_drive")
+        self.assertEqual(material.external_file_id, "drv-import")
+        self.assertFalse(material.file)
+        self.assertEqual(self.drive_uploads, [("waves.pdf", PDF_BODY, "folder1")])
         # Streamed, manual redirects (each hop re-validated).
         self.assertTrue(mock_get.call_args.kwargs["stream"])
         self.assertFalse(mock_get.call_args.kwargs["allow_redirects"])
@@ -1813,7 +1877,7 @@ class UrlImportTests(TestCase):
             response = self._post("https://example.com/download?id=7")
         self.assertEqual(response.status_code, 201, response.content[:300])
         material = Material.objects.get()
-        self.assertTrue(material.file.name.endswith("download.pdf"))
+        self.assertTrue(material.external_name.endswith("download.pdf"))
 
     def test_import_with_custom_title(self):
         fake = _FakeImportResponse(body=PDF_BODY)
@@ -1930,3 +1994,373 @@ class UrlImportTests(TestCase):
             js = handle.read()
         self.assertIn("materials/from-url/", js)
         self.assertIn("uploadFromUrl", js)
+
+
+class _FakeDriveResponse:
+    def __init__(self, body=b"fake-drive-bytes", status_code=200, headers=None):
+        self._body = body
+        self.status_code = status_code
+        self.headers = headers or {"Content-Type": "application/pdf"}
+
+    def iter_content(self, chunk_size=1):
+        for i in range(0, len(self._body), chunk_size):
+            yield self._body[i : i + chunk_size]
+
+    def close(self):
+        pass
+
+
+class _FakeDriveClient:
+    """In-memory stand-in for GoogleDriveClient (records every call)."""
+
+    def __init__(self):
+        self.folders = {}
+        self.permissions = []
+        self.deleted_permissions = []
+        self.copies = []
+        self.moves = []
+        self.deleted_files = []
+        self.metadata = {}
+
+    def ensure_folder(self, name, parent_id=None):
+        key = (parent_id, name)
+        return self.folders.setdefault(key, f"folder:{parent_id}/{name}")
+
+    def create_resumable_upload(self, metadata, size, content_type=None):
+        return "https://upload.example/session"
+
+    def get_metadata(self, file_id, fields=None):
+        return dict(self.metadata[file_id])
+
+    def upload_bytes_to_folder(self, data, filename, folder_id, content_type=None):
+        return {
+            "id": "drv-uploaded",
+            "name": filename,
+            "mimeType": content_type or "text/plain",
+            "size": str(len(data)),
+        }
+
+    def upload_stream_to_folder(self, stream, size, filename, folder_id, content_type=None):
+        data = stream.read() if hasattr(stream, "read") else b"".join(stream)
+        return {
+            "id": "drv-migrated",
+            "name": filename,
+            "mimeType": content_type or "text/plain",
+            "size": str(len(data)),
+        }
+
+    def create_reader_permission(self, file_id, email):
+        self.permissions.append((file_id, email))
+        return "perm-1"
+
+    def delete_permission(self, file_id, permission_id):
+        self.deleted_permissions.append((file_id, permission_id))
+
+    def copy_file(self, file_id, dest_folder_id, name=None):
+        self.copies.append((file_id, dest_folder_id, name))
+        return {
+            "id": f"copy-{file_id}",
+            "name": name,
+            "mimeType": "text/plain",
+            "size": "4",
+        }
+
+    def move_file(self, file_id, dest_folder_id):
+        self.moves.append((file_id, dest_folder_id))
+        return {"id": file_id}
+
+    def delete_file(self, file_id):
+        self.deleted_files.append(file_id)
+
+    def download_response(self, file_id, range_header=None):
+        return _FakeDriveResponse()
+
+
+@override_settings(MEDIA_ROOT=TEMP_MEDIA)
+class GoogleDriveTests(TestCase):
+    def setUp(self):
+        self.sender = User.objects.create_user("gsender", password="test12345")
+        self.receiver = User.objects.create_user("greceiver", password="test12345")
+        self.sender_account = self._connect(self.sender, "sender@example.com")
+        self.receiver_account = self._connect(self.receiver, "receiver@example.com")
+        self.subject = Subject.objects.create(
+            owner=self.sender, name="Physics", class_level="Grade 10"
+        )
+        self.topic = Topic.objects.create(subject=self.subject, name="Waves")
+        self.material = Material.objects.create(
+            topic=self.topic,
+            owner=self.sender,
+            title="Wave notes",
+            file_type="doc",
+            storage_provider="google_drive",
+            external_file_id="src-1",
+            external_name="notes.txt",
+            external_mime_type="text/plain",
+            external_size=4,
+            cloud_account=self.sender_account,
+        )
+        self.fake = _FakeDriveClient()
+
+    def _connect(self, user, email):
+        account = CloudAccount.objects.create(user=user, provider_email=email)
+        account.set_refresh_token(f"refresh-{email}")
+        account.root_folder_id = "root1"
+        account.main_folder_id = "main1"
+        account.shared_folder_id = "shared1"
+        account.save()
+        return account
+
+    def _patch_drive_everywhere(self):
+        from contextlib import ExitStack
+
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(
+            patch("materials.views.drive_client_for", return_value=self.fake)
+        )
+        stack.enter_context(
+            patch("materials.transfers.drive_client_for", return_value=self.fake)
+        )
+        stack.enter_context(
+            patch("materials.google_drive.drive_client_for", return_value=self.fake)
+        )
+        stack.enter_context(
+            patch("materials.material_files.drive_client_for", return_value=self.fake)
+        )
+        return stack
+
+    def test_refresh_token_encrypted_at_rest(self):
+        raw = CloudAccount.objects.get(pk=self.sender_account.pk).refresh_token_encrypted
+        self.assertNotIn("refresh-sender@example.com", raw)
+        self.assertEqual(
+            self.sender_account.get_refresh_token(), "refresh-sender@example.com"
+        )
+
+    def test_upload_session_requires_connection(self):
+        lonely = User.objects.create_user("glonely", password="test12345")
+        subject = Subject.objects.create(owner=lonely, name="S", class_level="G1")
+        topic = Topic.objects.create(subject=subject, name="T")
+        self.client.force_login(lonely)
+        response = self.client.post(
+            reverse("google-upload-session"),
+            data=json_dumps(
+                {"topic_id": topic.pk, "filename": "a.txt", "size": 10}
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Connect Google Drive", response.content.decode())
+
+    def test_api_upload_requires_drive_connection(self):
+        lonely = User.objects.create_user("glonely2", password="test12345")
+        subject = Subject.objects.create(owner=lonely, name="S", class_level="G1")
+        topic = Topic.objects.create(subject=subject, name="T")
+        self.client.force_login(lonely)
+        response = self.client.post(
+            reverse("material-list"),
+            {"file": SimpleUploadedFile("a.txt", b"hello"), "topic": topic.pk},
+        )
+        self.assertEqual(response.status_code, 400, response.content[:300])
+        self.assertIn(b"Connect Google Drive", response.content)
+
+    def test_upload_complete_creates_cloud_material(self):
+        self.fake.metadata["drv-9"] = {
+            "id": "drv-9",
+            "name": "lecture.txt",
+            "mimeType": "text/plain",
+            "size": "12",
+            "parents": ["folder1"],
+        }
+        self._patch_drive_everywhere()
+        with patch("materials.views.ensure_topic_folder", return_value="folder1"):
+            self.client.force_login(self.sender)
+            response = self.client.post(
+                reverse("google-upload-complete"),
+                data=json_dumps(
+                    {"topic_id": self.topic.pk, "file_id": "drv-9", "title": "Lecture"}
+                ),
+                content_type="application/json",
+            )
+        self.assertEqual(response.status_code, 201, response.content[:300])
+        material = Material.objects.get(external_file_id="drv-9")
+        self.assertEqual(material.title, "Lecture")
+        self.assertEqual(material.storage_provider, "google_drive")
+        self.assertEqual(material.external_name, "lecture.txt")
+        self.assertFalse(material.file)
+
+    def test_password_share_copies_nothing_until_unlocked(self):
+        from .transfers import process_queued_transfers, queue_share_for_transfer
+
+        self._patch_drive_everywhere()
+        share = SharedAccess(
+            shared_by=self.sender, shared_with=self.receiver, material=self.material
+        )
+        share.set_password("secret123")
+        share.group_title = "Waves batch"
+        share.save()
+        queue_share_for_transfer(share)
+        share.refresh_from_db()
+        self.assertEqual(share.transfer_status, "pending_password")
+        # Processing now must not touch Drive at all.
+        process_queued_transfers(self.receiver)
+        self.assertEqual(self.fake.copies, [])
+        self.assertEqual(self.fake.permissions, [])
+
+        self.client.force_login(self.receiver)
+        self.client.post(
+            reverse("shared-unlock", args=[share.pk]), {"password": "secret123"}
+        )
+        share.refresh_from_db()
+        self.assertEqual(share.transfer_status, "queued")
+
+        process_queued_transfers(self.receiver)
+        share.refresh_from_db()
+        self.assertEqual(share.transfer_status, "transferred")
+        self.assertEqual(share.transferred_file_id, "copy-src-1")
+        self.assertEqual(len(self.fake.copies), 1)
+        # Temporary reader permission was granted to the receiver, then removed.
+        self.assertEqual(
+            self.fake.permissions, [("src-1", "receiver@example.com")]
+        )
+        self.assertEqual(self.fake.deleted_permissions, [("src-1", "perm-1")])
+
+    def test_no_password_share_queues_immediately(self):
+        from .transfers import queue_share_for_transfer
+
+        share = SharedAccess.objects.create(
+            shared_by=self.sender, shared_with=self.receiver, material=self.material
+        )
+        queue_share_for_transfer(share)
+        share.refresh_from_db()
+        self.assertEqual(share.transfer_status, "queued")
+
+    def test_pending_connection_queues_on_connect(self):
+        from .transfers import queue_pending_connection_transfers, queue_share_for_transfer
+
+        outsider = User.objects.create_user("goutsider", password="test12345")
+        share = SharedAccess.objects.create(
+            shared_by=self.sender, shared_with=outsider, material=self.material
+        )
+        queue_share_for_transfer(share)
+        share.refresh_from_db()
+        self.assertEqual(share.transfer_status, "pending_connection")
+
+        self._connect(outsider, "outsider@example.com")
+        queue_pending_connection_transfers(outsider)
+        share.refresh_from_db()
+        self.assertEqual(share.transfer_status, "queued")
+
+    def test_material_stream_permissions(self):
+        self._patch_drive_everywhere()
+        url = reverse("material-stream", args=[self.material.pk])
+        self.client.force_login(self.sender)
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(b"".join(response.streaming_content), b"fake-drive-bytes")
+
+        stranger = User.objects.create_user("gstranger", password="test12345")
+        self.client.force_login(stranger)
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+        share = SharedAccess(
+            shared_by=self.sender, shared_with=self.receiver, material=self.material
+        )
+        share.set_password("secret123")
+        share.save()
+        self.client.force_login(self.receiver)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.client.post(
+            reverse("shared-unlock", args=[share.pk]), {"password": "secret123"}
+        )
+        self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_save_to_main_moves_transferred_copy(self):
+        dest_subject = Subject.objects.create(
+            owner=self.receiver, name="Mine", class_level="Grade 10"
+        )
+        dest_topic = Topic.objects.create(subject=dest_subject, name="Inbox")
+        share = SharedAccess.objects.create(
+            shared_by=self.sender,
+            shared_with=self.receiver,
+            material=self.material,
+            transfer_status="transferred",
+            transferred_file_id="copy-src-1",
+            transfer_account=self.receiver_account,
+        )
+        self._patch_drive_everywhere()
+        with patch("materials.views.ensure_topic_folder", return_value="dest-folder"):
+            self.client.force_login(self.receiver)
+            response = self.client.post(
+                reverse("shared-combine"),
+                {
+                    "material_ids": str(self.material.pk),
+                    "destination": "existing",
+                    "topic_id": str(dest_topic.pk),
+                },
+            )
+        self.assertEqual(response.status_code, 302, response.content[:300])
+        self.assertEqual(self.fake.moves, [("copy-src-1", "dest-folder")])
+        saved = Material.objects.get(topic=dest_topic)
+        self.assertEqual(saved.external_file_id, "copy-src-1")
+        self.assertEqual(saved.owner, self.receiver)
+        share.refresh_from_db()
+        self.assertEqual(share.transfer_status, "saved_to_main")
+
+    def test_oauth_callback_creates_account_and_folders(self):
+        user = User.objects.create_user("gnewbie", password="test12345")
+        self.client.force_login(user)
+        fake = _FakeDriveClient()
+        with patch(
+            "materials.views.exchange_code",
+            return_value={
+                "access_token": "ya-token",
+                "refresh_token": "rt-123",
+                "scope": "openid email drive.file",
+            },
+        ), patch(
+            "materials.views.fetch_userinfo",
+            return_value={"email": "newbie@example.com", "sub": "sub-1"},
+        ), patch(
+            "materials.google_drive.drive_client_for", return_value=fake
+        ):
+            response = self.client.get(
+                reverse("google-callback") + "?code=abc&state=whatever"
+            )
+        self.assertEqual(response.status_code, 302)
+        account = CloudAccount.objects.get(user=user)
+        self.assertEqual(account.provider_email, "newbie@example.com")
+        self.assertEqual(account.get_refresh_token(), "rt-123")
+        self.assertTrue(account.main_folder_id)
+        self.assertTrue(account.shared_folder_id)
+
+    def test_dashboard_profile_and_viewer_show_drive_ui(self):
+        self.client.force_login(self.sender)
+        dashboard = self.client.get(reverse("dashboard"))
+        self.assertContains(dashboard, "Upload to Drive")
+        self.assertContains(dashboard, "Import from Google Drive")
+        self.assertContains(dashboard, "GOOGLE_DRIVE_CONNECTED = true")
+        profile = self.client.get(reverse("profile"))
+        self.assertContains(profile, "sender@example.com")
+        self.assertContains(profile, "Disconnect Google Drive")
+        viewer = self.client.get(reverse("subject-viewer", args=[self.subject.pk]))
+        self.assertContains(viewer, "/stream/?kind=file")
+        self.assertContains(viewer, "Wave notes")
+
+    def test_migration_moves_local_file_to_drive(self):
+        from .transfers import migrate_local_materials
+
+        local = Material.objects.create(
+            topic=self.topic,
+            owner=self.sender,
+            title="Old local",
+            file=SimpleUploadedFile("old.txt", b"old-bytes"),
+            file_type="doc",
+        )
+        self._patch_drive_everywhere()
+        with patch("materials.transfers.ensure_topic_folder", return_value="folder1"):
+            migrated, failed = migrate_local_materials(self.sender)
+        self.assertEqual((migrated, failed), (1, 0))
+        local.refresh_from_db()
+        self.assertEqual(local.storage_provider, "google_drive")
+        self.assertEqual(local.external_file_id, "drv-migrated")
+        self.assertFalse(local.file)

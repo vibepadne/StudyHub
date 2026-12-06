@@ -17,8 +17,12 @@ class MaterialSerializer(serializers.ModelSerializer):
         fields = [
             "id", "topic", "topic_name", "subject_id", "subject_name",
             "title", "file", "file_type", "icon", "uploaded_at",
+            "storage_provider", "external_name", "external_size",
         ]
-        read_only_fields = ["id", "uploaded_at", "file_type"]
+        read_only_fields = [
+            "id", "uploaded_at", "file_type",
+            "storage_provider", "external_name", "external_size",
+        ]
         extra_kwargs = {"title": {"required": False}}
 
     def validate_file(self, value):

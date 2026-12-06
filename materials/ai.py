@@ -2,7 +2,6 @@ import html
 import logging
 import os
 import re
-import shutil
 import tempfile
 import time
 import zipfile
@@ -120,16 +119,28 @@ def _extract_odp(path):
     return "\n".join(p for p in paras if p)
 
 
-def extract_file_text(file_field):
+def extract_file_text(material):
     """Extract plain text from a Material's file (or its converted PDF).
 
     Bytes are copied to a temporary local file first, so extraction works with
-    both FileSystemStorage (local development) and DatabaseStorage (Vercel).
+    FileSystemStorage, DatabaseStorage (Vercel), and Google Drive materials
+    (streamed from the owner's Drive on demand, never stored server-side).
     """
-    field = file_field.converted_pdf or file_field.file
-    if not field:
+    from .material_files import converted_source_name, copy_material_to_path
+
+    converted = bool(
+        getattr(material, "converted_pdf", None)
+        or getattr(material, "converted_external_file_id", "")
+    )
+    if converted:
+        source_name = converted_source_name(material)
+    else:
+        source_name = getattr(material, "source_name", "") or ""
+        if not source_name and getattr(material, "file", None):
+            source_name = material.file.name
+    if not source_name and not getattr(material, "is_cloud", False):
         return ""
-    ext = Path(field.name).suffix.lower()
+    ext = Path(source_name).suffix.lower()
     extractors = {
         ".pdf": _extract_pdf,
         ".txt": _extract_txt,
@@ -147,11 +158,10 @@ def extract_file_text(file_field):
         # (Windows does not allow reopening a still-open NamedTemporaryFile).
         with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
             tmp_path = tmp.name
-            with field.open("rb") as src:
-                shutil.copyfileobj(src, tmp)
+        copy_material_to_path(material, tmp_path, converted=converted)
         return extractor(tmp_path)[:PER_FILE_CHAR_LIMIT]
     except Exception:
-        logger.exception("AI text extraction failed for %s", field.name)
+        logger.exception("AI text extraction failed for %s", source_name)
         return ""
     finally:
         if tmp_path:

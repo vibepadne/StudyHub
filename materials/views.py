@@ -1,5 +1,6 @@
 import json
 import logging
+import mimetypes
 import os
 import re
 import uuid
@@ -7,10 +8,11 @@ import uuid
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
-from django.core.files.base import ContentFile, File
+from django.core.files.base import File
 from django.db.models import Count, Prefetch, Q
 from django.core.files.storage import default_storage
-from django.http import FileResponse, Http404, JsonResponse
+from django.conf import settings as dj_settings
+from django.http import FileResponse, Http404, JsonResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -23,9 +25,22 @@ from rest_framework.response import Response
 
 from . import ai
 from .converter import convert_doc_to_pdf, convert_ppt_to_pdf
+from .google_drive import (
+    GoogleDriveError,
+    build_authorize_url,
+    drive_client_for,
+    ensure_topic_folder,
+    exchange_code,
+    fetch_userinfo,
+    google_configured,
+    invalidate_access_token,
+    new_oauth_state,
+    revoke_refresh_token,
+)
 from .models import (
     EXTENSION_MAP,
     FILE_TYPE_CHOICES,
+    CloudAccount,
     Material,
     MaterialTextIndex,
     SharedAccess,
@@ -34,6 +49,14 @@ from .models import (
 )
 from .serializers import MaterialSerializer, SubjectSerializer, TopicSerializer
 from .signals import index_material
+from .transfers import (
+    cleanup_shared_copies,
+    copy_cloud_file,
+    migrate_local_materials,
+    process_queued_transfers,
+    queue_pending_connection_transfers,
+    queue_share_for_transfer,
+)
 from .url_import import UrlImportError, fetch_remote_file
 
 logger = logging.getLogger(__name__)
@@ -42,6 +65,90 @@ AI_NOT_CONFIGURED_DEFAULT = (
     "AI assistant isn't configured yet. Add GEMINI_API_KEY to the .env file "
     "and restart the server."
 )
+
+
+def _cloud_account_for(user):
+    try:
+        return user.cloud_account
+    except Exception:
+        return None
+
+
+def _json_body(request):
+    try:
+        return json.loads(request.body.decode("utf-8") or "{}")
+    except (ValueError, UnicodeDecodeError):
+        return {}
+
+
+def _validate_cloud_filename(filename, size=None):
+    """Return the lowercased extension, or raise ValueError (user-facing)."""
+    ext = os.path.splitext(filename or "")[1].lower()
+    if ext not in EXTENSION_MAP:
+        allowed = ", ".join(sorted({e.lstrip(".") for e in EXTENSION_MAP}))
+        raise ValueError(f"Unsupported file type '{ext or '(none)'}'. Allowed: {allowed}.")
+    if size is not None and int(size) <= 0:
+        raise ValueError("The file is empty.")
+    return ext
+
+
+def _create_cloud_material(topic, owner, account, meta, title=""):
+    """Create a cloud-backed Material from a Drive file resource (+ convert)."""
+    name = meta.get("name") or ""
+    ext = os.path.splitext(name)[1].lower()
+    file_type = EXTENSION_MAP.get(ext, "other")
+    material = Material(
+        topic=topic,
+        owner=owner,
+        title=(title or "").strip()[:200] or os.path.splitext(name)[0] or "Untitled",
+        file_type=file_type,
+        storage_provider="google_drive",
+        external_file_id=meta.get("id", ""),
+        external_name=name,
+        external_mime_type=meta.get("mimeType", ""),
+        external_size=int(meta["size"]) if str(meta.get("size") or "").isdigit() else None,
+        cloud_account=account,
+    )
+    material.save()
+    if file_type == "doc":
+        convert_doc_to_pdf(material)
+    elif file_type == "slide":
+        convert_ppt_to_pdf(material)
+    return material
+
+
+def _user_can_read_material(user, material):
+    """Owner, or holder of an unlocked share covering this material."""
+    if not user.is_authenticated:
+        return False
+    if material.owner_id == user.id:
+        return True
+    return (
+        SharedAccess.objects.filter(shared_with=user)
+        .filter(Q(password="") | Q(unlocked_at__isnull=False))
+        .filter(
+            Q(subject_id=material.topic.subject_id)
+            | Q(topic_id=material.topic_id)
+            | Q(material_id=material.pk)
+        )
+        .exists()
+    )
+
+
+def _delete_cloud_files(material):
+    """Best-effort trash of a cloud material's Drive files (never raises)."""
+    if not material.is_cloud:
+        return
+    account = material.cloud_account or _cloud_account_for(material.owner)
+    if account is None:
+        return
+    client = drive_client_for(account)
+    for file_id in (material.external_file_id, material.converted_external_file_id):
+        if file_id:
+            try:
+                client.delete_file(file_id)
+            except Exception:
+                logger.warning("Could not delete Drive file %s", file_id, exc_info=True)
 
 
 class SubjectViewSet(viewsets.ModelViewSet):
@@ -58,6 +165,32 @@ class SubjectViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(owner=self.request.user)
+
+    def perform_update(self, serializer):
+        subject = serializer.save()
+        if subject.google_folder_id:
+            account = _cloud_account_for(self.request.user)
+            if account is not None:
+                from .google_drive import sanitize_folder_name
+
+                try:
+                    drive_client_for(account).rename_file(
+                        subject.google_folder_id,
+                        sanitize_folder_name(
+                            f"{subject.name} ({subject.class_level})"
+                        ),
+                    )
+                except Exception:
+                    logger.warning(
+                        "Could not rename Drive folder for subject %s", subject.pk,
+                        exc_info=True,
+                    )
+        return subject
+
+    def perform_destroy(self, instance):
+        for material in Material.objects.filter(topic__subject=instance):
+            _delete_cloud_files(material)
+        instance.delete()
 
     @action(detail=True, methods=["get"])
     def access(self, request, pk=None):
@@ -119,6 +252,30 @@ class TopicViewSet(viewsets.ModelViewSet):
         order = Topic.objects.filter(subject=subject).count()
         serializer.save(order=order)
 
+    def perform_update(self, serializer):
+        topic = serializer.save()
+        if topic.google_folder_id:
+            account = _cloud_account_for(self.request.user)
+            if account is not None:
+                from .google_drive import sanitize_folder_name
+
+                try:
+                    drive_client_for(account).rename_file(
+                        topic.google_folder_id,
+                        sanitize_folder_name(topic.name),
+                    )
+                except Exception:
+                    logger.warning(
+                        "Could not rename Drive folder for topic %s", topic.pk,
+                        exc_info=True,
+                    )
+        return topic
+
+    def perform_destroy(self, instance):
+        for material in instance.materials.all():
+            _delete_cloud_files(material)
+        instance.delete()
+
 
 class MaterialViewSet(viewsets.ModelViewSet):
     serializer_class = MaterialSerializer
@@ -134,18 +291,43 @@ class MaterialViewSet(viewsets.ModelViewSet):
         return qs
 
     def perform_create(self, serializer):
+        # Cloud-only storage: an API file upload is *relayed* straight into
+        # the user's Google Drive topic folder and never stored locally.
+        # (The dashboard prefers the direct-to-Google resumable upload so
+        # large files bypass this server entirely.)
+        from rest_framework.exceptions import ValidationError
+
         topic = serializer.validated_data["topic"]
         if topic.subject.owner != self.request.user:
             raise PermissionDenied("Not your topic.")
-        file = serializer.validated_data["file"]
-        ext = os.path.splitext(file.name)[1].lower()
-        file_type = EXTENSION_MAP.get(ext, "other")
+        file = serializer.validated_data.get("file")
+        if file is None:
+            raise ValidationError(
+                {"file": ["Connect Google Drive and upload from there — "
+                          "documents are stored in your Drive, not on the server."]}
+            )
+        account = _cloud_account_for(self.request.user)
+        if account is None:
+            raise ValidationError(
+                {"file": ["Connect Google Drive first (Profile → Google Drive), "
+                          "then upload — your documents live in your Drive."]}
+            )
         title = serializer.validated_data.get("title") or os.path.splitext(file.name)[0]
-        instance = serializer.save(owner=self.request.user, file_type=file_type, title=title)
-        if file_type == "doc":
-            convert_doc_to_pdf(instance)
-        elif file_type == "slide":
-            convert_ppt_to_pdf(instance)
+        folder_id = ensure_topic_folder(topic)
+        data = file.read()
+        meta = drive_client_for(account).upload_bytes_to_folder(
+            data,
+            os.path.basename(file.name),
+            folder_id,
+            content_type=getattr(file, "content_type", None)
+            or mimetypes.guess_type(file.name)[0],
+        )
+        instance = _create_cloud_material(topic, self.request.user, account, meta, title=title)
+        serializer.instance = instance
+
+    def perform_destroy(self, instance):
+        _delete_cloud_files(instance)
+        instance.delete()
 
     @action(detail=False, methods=["get"])
     def types(self, request):
@@ -156,8 +338,8 @@ class MaterialViewSet(viewsets.ModelViewSet):
         """Import a document from an http(s) link into one of my topics.
 
         The server downloads the file (see url_import for the SSRF/size/
-        type protections), then stores and indexes it exactly like a
-        direct upload, so it behaves identically in viewers and sharing.
+        type protections), then forwards the bytes straight into the user's
+        Google Drive topic folder — nothing is stored on this server.
         """
         from django.conf import settings
 
@@ -172,35 +354,447 @@ class MaterialViewSet(viewsets.ModelViewSet):
             pk=int(raw_topic),
             subject__owner=request.user,
         )
+        account = _cloud_account_for(request.user)
+        if account is None:
+            return Response(
+                {"url": ["Connect Google Drive first (Profile → Google Drive) — "
+                         "imported documents are stored in your Drive."]},
+                status=400,
+            )
         title = str(request.data.get("title") or "").strip()[:200]
         limit = getattr(settings, "MAX_UPLOAD_BYTES", 50 * 1024 * 1024)
         try:
-            filename, data, _content_type = fetch_remote_file(url, max_bytes=limit)
+            filename, data, content_type = fetch_remote_file(url, max_bytes=limit)
         except UrlImportError as exc:
             logger.info("URL import rejected for %s: %s", request.user.pk, exc)
             return Response({"url": [str(exc)]}, status=400)
 
-        ext = os.path.splitext(filename)[1].lower()
-        file_type = EXTENSION_MAP.get(ext, "other")
-        material = Material(
-            topic=topic,
-            owner=request.user,
-            title=title or os.path.splitext(filename)[0],
-            file_type=file_type,
-        )
-        material.file.save(filename, ContentFile(data), save=False)
-        material.save()
-        if file_type == "doc":
-            convert_doc_to_pdf(material)
-        elif file_type == "slide":
-            convert_ppt_to_pdf(material)
+        try:
+            folder_id = ensure_topic_folder(topic)
+            meta = drive_client_for(account).upload_bytes_to_folder(
+                data, filename, folder_id, content_type=content_type or None
+            )
+        except GoogleDriveError as exc:
+            return Response({"url": [str(exc)]}, status=502)
+        material = _create_cloud_material(topic, request.user, account, meta, title=title)
         return Response(MaterialSerializer(material).data, status=201)
+
+
+# ── Google Drive ──────────────────────────────────────────────────────────
+
+
+@login_required
+def google_connect(request):
+    if not google_configured():
+        messages.error(
+            request,
+            "Google Drive isn't configured on this server yet "
+            "(GOOGLE_DRIVE_CLIENT_ID / GOOGLE_DRIVE_CLIENT_SECRET).",
+        )
+        return redirect("profile")
+    state = new_oauth_state()
+    request.session["google_oauth_state"] = state
+    nxt = request.GET.get("next") or ""
+    if nxt.startswith("/") and not nxt.startswith("//"):
+        request.session["google_oauth_next"] = nxt
+    redirect_uri = request.build_absolute_uri(reverse("google-callback"))
+    return redirect(build_authorize_url(state, redirect_uri))
+
+
+@login_required
+def google_callback(request):
+    expected_state = request.session.pop("google_oauth_state", None)
+    if expected_state and request.GET.get("state") != expected_state:
+        messages.error(request, "Google connection failed. Please try again.")
+        return redirect("profile")
+    code = request.GET.get("code") or ""
+    if not code:
+        messages.error(request, "Google connection was cancelled.")
+        return redirect("profile")
+    redirect_uri = request.build_absolute_uri(reverse("google-callback"))
+    try:
+        tokens = exchange_code(code, redirect_uri)
+    except GoogleDriveError as exc:
+        messages.error(request, str(exc))
+        return redirect("profile")
+    if not tokens.get("access_token"):
+        messages.error(request, "Google didn't return an access token. Try again.")
+        return redirect("profile")
+    userinfo = fetch_userinfo(tokens["access_token"]) or {}
+    account, _created = CloudAccount.objects.get_or_create(
+        user=request.user,
+        defaults={
+            "provider_email": userinfo.get("email", ""),
+            "provider_account_id": userinfo.get("sub", ""),
+            "scopes": tokens.get("scope", ""),
+        },
+    )
+    if userinfo.get("email"):
+        account.provider_email = userinfo["email"]
+    if userinfo.get("sub"):
+        account.provider_account_id = userinfo["sub"]
+    if tokens.get("scope"):
+        account.scopes = tokens["scope"]
+    if tokens.get("refresh_token"):
+        account.set_refresh_token(tokens["refresh_token"])
+    elif not account.get_refresh_token():
+        messages.error(
+            request,
+            "Google didn't grant ongoing access. Disconnect and connect again "
+            "so StudyHub can keep your Drive folders in sync.",
+        )
+        account.save()
+        return redirect("profile")
+    account.save()
+    invalidate_access_token(account)
+    # Create/verify StudyHub/My Documents + StudyHub/Shared in their Drive.
+    try:
+        from .google_drive import ensure_studyhub_tree
+
+        ensure_studyhub_tree(account)
+    except Exception:
+        logger.warning("Could not create Drive folders on connect", exc_info=True)
+        messages.warning(
+            request,
+            "Connected, but your StudyHub folders couldn't be created yet — "
+            "they will be created automatically on your next upload.",
+        )
+    else:
+        messages.success(
+            request,
+            f"Google Drive connected as {account.provider_email or 'your account'}. "
+            "Your documents will live in the StudyHub folder there.",
+        )
+    # Anything shared with this user while they were unconnected can go now.
+    queue_pending_connection_transfers(request.user)
+    nxt = request.session.pop("google_oauth_next", "") or reverse("profile")
+    return redirect(nxt)
+
+
+@login_required
+@require_POST
+def google_disconnect(request):
+    account = _cloud_account_for(request.user)
+    if account is not None:
+        revoke_refresh_token(account.get_refresh_token())
+        invalidate_access_token(account)
+        account.delete()
+    if request.headers.get("X-Requested-With") == "fetch":
+        return JsonResponse({"ok": True})
+    messages.success(
+        request,
+        "Google Drive disconnected. Files already in your Drive are untouched; "
+        "StudyHub can no longer access them.",
+    )
+    return redirect("profile")
+
+
+@login_required
+@require_POST
+def google_migrate(request):
+    try:
+        migrated, failed = migrate_local_materials(request.user)
+    except GoogleDriveError as exc:
+        messages.error(request, str(exc))
+        return redirect("profile")
+    if migrated:
+        messages.success(
+            request, f"Moved {migrated} document(s) into your Google Drive."
+        )
+    if failed:
+        messages.error(
+            request, f"{failed} document(s) couldn't be moved — they are still "
+            "kept safely and you can try again."
+        )
+    if not migrated and not failed:
+        messages.info(request, "All your documents are already in Google Drive.")
+    return redirect("profile")
+
+
+@login_required
+@require_POST
+def google_upload_session(request):
+    """Start a direct-to-Google resumable upload into a topic folder."""
+    data = _json_body(request)
+    raw_topic = data.get("topic_id") or data.get("topic")
+    if not str(raw_topic or "").isdigit():
+        return JsonResponse({"error": "Choose a topic first."}, status=400)
+    topic = get_object_or_404(
+        Topic.objects.select_related("subject"),
+        pk=int(raw_topic),
+        subject__owner=request.user,
+    )
+    account = _cloud_account_for(request.user)
+    if account is None:
+        return JsonResponse(
+            {"error": "Connect Google Drive first (Profile → Google Drive)."},
+            status=400,
+        )
+    filename = os.path.basename(
+        str(data.get("filename") or "").replace("\\", "/").strip()
+    )
+    try:
+        size = int(data.get("size") or 0)
+    except (TypeError, ValueError):
+        size = 0
+    try:
+        _validate_cloud_filename(filename, size=size)
+    except ValueError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+    try:
+        folder_id = ensure_topic_folder(topic)
+        session_uri = drive_client_for(account).create_resumable_upload(
+            {"name": filename, "parents": [folder_id]},
+            size=size,
+            content_type=str(data.get("mime_type") or "")
+            or mimetypes.guess_type(filename)[0],
+        )
+    except GoogleDriveError as exc:
+        return JsonResponse({"error": str(exc)}, status=502)
+    return JsonResponse({"upload_url": session_uri, "folder_id": folder_id})
+
+
+@login_required
+@require_POST
+def google_upload_complete(request):
+    """Verify a finished direct upload and register it as a Material."""
+    data = _json_body(request)
+    raw_topic = data.get("topic_id") or data.get("topic")
+    file_id = str(data.get("file_id") or "").strip()
+    if not str(raw_topic or "").isdigit() or not file_id:
+        return JsonResponse(
+            {"error": "Missing topic or uploaded file."}, status=400
+        )
+    topic = get_object_or_404(
+        Topic.objects.select_related("subject"),
+        pk=int(raw_topic),
+        subject__owner=request.user,
+    )
+    account = _cloud_account_for(request.user)
+    if account is None:
+        return JsonResponse(
+            {"error": "Connect Google Drive first (Profile → Google Drive)."},
+            status=400,
+        )
+    client = drive_client_for(account)
+    try:
+        folder_id = ensure_topic_folder(topic)
+        meta = client.get_metadata(file_id)
+        mime = meta.get("mimeType", "")
+        if mime.startswith("application/vnd.google-apps."):
+            return JsonResponse(
+                {"error": "Google Docs native files aren't supported yet — "
+                          "download it as .docx/.pdf first, then upload."},
+                status=400,
+            )
+        _validate_cloud_filename(meta.get("name", ""), size=meta.get("size") or 1)
+        if folder_id not in (meta.get("parents") or []):
+            client.move_file(file_id, folder_id)
+            meta = client.get_metadata(file_id)
+    except GoogleDriveError as exc:
+        return JsonResponse({"error": str(exc)}, status=502)
+    except ValueError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+    material = _create_cloud_material(
+        topic, request.user, account, meta, title=str(data.get("title") or "")
+    )
+    return JsonResponse(MaterialSerializer(material).data, status=201)
+
+
+@login_required
+@require_POST
+def google_import(request):
+    """Import files the user picked in the Google Picker into a topic."""
+    data = _json_body(request)
+    raw_topic = data.get("topic_id") or data.get("topic")
+    if not str(raw_topic or "").isdigit():
+        return JsonResponse({"error": "Choose a topic first."}, status=400)
+    topic = get_object_or_404(
+        Topic.objects.select_related("subject"),
+        pk=int(raw_topic),
+        subject__owner=request.user,
+    )
+    account = _cloud_account_for(request.user)
+    if account is None:
+        return JsonResponse(
+            {"error": "Connect Google Drive first (Profile → Google Drive)."},
+            status=400,
+        )
+    file_ids = data.get("file_ids") or ([data["file_id"]] if data.get("file_id") else [])
+    file_ids = [str(f).strip() for f in file_ids if str(f).strip()]
+    if not file_ids:
+        return JsonResponse({"error": "No files selected."}, status=400)
+    try:
+        folder_id = ensure_topic_folder(topic)
+    except GoogleDriveError as exc:
+        return JsonResponse({"error": str(exc)}, status=502)
+    client = drive_client_for(account)
+    created, errors = [], []
+    for file_id in file_ids[:20]:
+        try:
+            meta = client.get_metadata(file_id)
+            mime = meta.get("mimeType", "")
+            if mime.startswith("application/vnd.google-apps."):
+                errors.append(
+                    f"“{meta.get('name', file_id)}” is a Google Docs file — "
+                    "export it as .docx/.pdf first."
+                )
+                continue
+            _validate_cloud_filename(meta.get("name", ""), size=meta.get("size") or 1)
+            copied = copy_cloud_file(
+                account, file_id, account, folder_id, meta.get("name")
+            )
+            material = _create_cloud_material(
+                topic, request.user, account, copied,
+                title=str(data.get("title") or "") if len(file_ids) == 1 else "",
+            )
+            created.append(MaterialSerializer(material).data)
+        except GoogleDriveError as exc:
+            errors.append(str(exc))
+        except ValueError as exc:
+            errors.append(str(exc))
+    return JsonResponse(
+        {"created": created, "errors": errors},
+        status=201 if created else 400,
+    )
+
+
+@login_required
+def material_stream(request, material_id):
+    """Stream a material's bytes (permission-checked, Range-aware).
+
+    Cloud materials stream from Google Drive (the owner's token for their
+    own files, the receiver's token for their transferred Shared copy);
+    legacy local materials fall back to the stored file.
+    """
+    from urllib.parse import quote
+
+    kind = request.GET.get("kind") or "file"
+    if kind not in ("file", "converted"):
+        kind = "file"
+    download = request.GET.get("download") in ("1", "true", "yes")
+    material = get_object_or_404(
+        Material.objects.select_related(
+            "topic__subject", "owner", "cloud_account"
+        ),
+        pk=material_id,
+    )
+    if not _user_can_read_material(request.user, material):
+        raise Http404
+
+    if material.is_cloud:
+        account = file_id = None
+        if material.owner_id == request.user.id:
+            account = material.cloud_account or _cloud_account_for(request.user)
+            file_id = (
+                material.converted_external_file_id
+                if kind == "converted"
+                else material.external_file_id
+            )
+        else:
+            share = (
+                SharedAccess.objects.filter(shared_with=request.user)
+                .filter(Q(password="") | Q(unlocked_at__isnull=False))
+                .filter(
+                    Q(material_id=material.pk)
+                    | Q(topic_id=material.topic_id)
+                    | Q(subject_id=material.topic.subject_id)
+                )
+                .order_by("-transferred_at", "-pk")
+                .first()
+            )
+            if share is not None and kind == "file" and share.transferred_file_id:
+                account = share.transfer_account or _cloud_account_for(request.user)
+                file_id = share.transferred_file_id
+            elif (
+                share is not None
+                and kind == "converted"
+                and share.transferred_converted_file_id
+            ):
+                account = share.transfer_account or _cloud_account_for(request.user)
+                file_id = share.transferred_converted_file_id
+            else:
+                account = material.cloud_account or _cloud_account_for(material.owner)
+                file_id = (
+                    material.converted_external_file_id
+                    if kind == "converted"
+                    else material.external_file_id
+                )
+        if account is None or not file_id:
+            raise Http404
+        try:
+            upstream = drive_client_for(account).download_response(
+                file_id, range_header=request.headers.get("Range")
+            )
+        except GoogleDriveError as exc:
+            raise Http404(str(exc)) from exc
+
+        def _generate(resp=upstream):
+            try:
+                yield from resp.iter_content(64 * 1024)
+            finally:
+                resp.close()
+
+        filename = (
+            material.converted_external_name
+            if kind == "converted"
+            else material.external_name
+        ) or material.source_name or material.title
+        ext = os.path.splitext(filename)[1].lower()
+        force_download = download or ext in {
+            ".svg", ".html", ".htm", ".xhtml", ".xml", ".js",
+        }
+        ctype = upstream.headers.get("Content-Type") or material.external_mime_type \
+            or mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        response = StreamingHttpResponse(
+            _generate(), status=upstream.status_code, content_type=ctype
+        )
+        for header in ("Content-Range", "Content-Length", "Accept-Ranges"):
+            if upstream.headers.get(header):
+                response.headers[header] = upstream.headers[header]
+        disposition = "attachment" if force_download else "inline"
+        response.headers["Content-Disposition"] = (
+            f'{disposition}; filename="{os.path.basename(filename)}"; '
+            f"filename*=UTF-8''{quote(os.path.basename(filename))}"
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        if upstream.status_code == 200:
+            response.headers["Cache-Control"] = "private, max-age=300"
+        if force_download and ext in {".svg", ".html", ".htm", ".xhtml", ".xml", ".js"}:
+            response.headers["Content-Security-Policy"] = "sandbox"
+        return response
+
+    # Legacy local material.
+    field = material.converted_pdf if kind == "converted" else material.file
+    if not field:
+        raise Http404
+    filename = os.path.basename(field.name)
+    ext = os.path.splitext(filename)[1].lower()
+    force_download = download or ext in {".svg", ".html", ".htm", ".xhtml", ".xml", ".js"}
+    response = FileResponse(
+        field.open("rb"),
+        content_type=mimetypes.guess_type(filename)[0] or "application/octet-stream",
+        as_attachment=force_download,
+        filename=filename,
+    )
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Cache-Control"] = "private, max-age=300"
+    if force_download and ext in {".svg", ".html", ".htm", ".xhtml", ".xml", ".js"}:
+        response.headers["Content-Security-Policy"] = "sandbox"
+    return response
+
+
+@login_required
+@require_POST
+def transfer_process(request):
+    """Process a few queued Drive transfers TO the current user (polling)."""
+    return JsonResponse(process_queued_transfers(request.user, limit=3))
 
 
 def _convert_pending(topics):
     for topic in topics:
         for material in topic.materials.all():
-            if material.converted_pdf:
+            if material.has_converted_pdf:
                 continue
             if material.file_type == "doc":
                 convert_doc_to_pdf(material)
@@ -427,6 +1021,7 @@ def share_create(request, kind, subject_id=None, topic_id=None):
         if not errors:
             created = skipped = 0
             newly_shared_materials = set()
+            created_shares = []
             # Use provided title or default to subject/topic name
             group_title = title or f"{target.name} documents"
             # Every sharing action is its own collection (batch), even a
@@ -452,7 +1047,12 @@ def share_create(request, kind, subject_id=None, topic_id=None):
                     share.password_group = password_group
                     share.group_title = group_title
                     share.save(update_fields=["password", "password_group", "group_title"])
+                    created_shares.append(share)
             # For message, count documents shared per user
+            # Cloud documents: queue the copy into each recipient's Drive
+            # Shared folder now (no password) or after they unlock (password).
+            for _share in created_shares:
+                queue_share_for_transfer(_share)
             total_docs = len(newly_shared_materials)
             msg = (
                 f"Shared {total_docs} document{'s' if total_docs != 1 else ''} with {len(recipients)} people."
@@ -516,6 +1116,7 @@ def bubble_share(request):
             )
             created = skipped = 0
             newly_shared_materials = set()
+            created_shares = []
             for material in all_materials:
                 for user in recipients:
                     share, was_created = SharedAccess.objects.get_or_create(
@@ -534,6 +1135,11 @@ def bubble_share(request):
                     share.password_group = password_group
                     share.group_title = group_title
                     share.save(update_fields=["password", "password_group", "group_title"])
+                    created_shares.append(share)
+            # Cloud documents: queue the copy into each recipient's Drive
+            # Shared folder now (no password) or after they unlock (password).
+            for _share in created_shares:
+                queue_share_for_transfer(_share)
             total_docs = len(newly_shared_materials)
             msg = (
                 f"Shared {total_docs} document{'s' if total_docs != 1 else ''} with {len(recipients)} people."
@@ -624,6 +1230,12 @@ def _aggregate_group(group):
         share_pk = item["share"].pk
         all_share_ids.append(share_pk)
         for doc in item["docs"]:
+            # Surface the Drive-transfer state (best status wins) so the
+            # shared list can show "transferring / in your Shared folder".
+            current = getattr(doc, "transfer_status", "")
+            new_status = item["share"].transfer_status
+            if new_status == "transferred" or not current:
+                doc.transfer_status = new_status
             ts = item["share"].created_at
             prev = doc_time.get(doc.pk)
             if prev is None or ts > prev[1]:
@@ -832,6 +1444,10 @@ def shared_lists(request):
             "my_class_levels": my_class_levels,
             "received_total": len(received_groups),
             "given_total": len(given_groups),
+            "has_pending_transfers": SharedAccess.objects.filter(
+                shared_with=user,
+                transfer_status__in=("queued", "transferring", "failed"),
+            ).exists(),
         },
     )
 
@@ -977,6 +1593,98 @@ def _copy_material(material, dest_topic, user):
     clone.save()
 
 
+def _save_cloud_material_to_main(material, dest_topic, user):
+    """Save a shared cloud document into the receiver's My Documents.
+
+    If the transfer already copied the file into the receiver's Shared
+    folder, that copy is *moved* to My Documents/<subject>/<topic>/;
+    otherwise the file is copied straight from the sender to the
+    destination folder. Either way the receiver ends up owning the file
+    that the new Material points at, and the share is marked saved-to-main
+    (so a later revoke no longer deletes the receiver's own copy).
+    """
+    account = _cloud_account_for(user)
+    if account is None:
+        raise GoogleDriveError(
+            "Connect Google Drive first (Profile → Google Drive) to save "
+            "documents into your library."
+        )
+    dest_folder = ensure_topic_folder(dest_topic)
+    share = (
+        SharedAccess.objects.filter(shared_with=user)
+        .filter(Q(password="") | Q(unlocked_at__isnull=False))
+        .filter(
+            Q(material_id=material.pk)
+            | Q(topic_id=material.topic_id)
+            | Q(subject_id=material.topic.subject_id)
+        )
+        .order_by("-transferred_at", "-pk")
+        .first()
+    )
+    filename = material.source_name or material.title
+    converted_id = converted_name = ""
+    if share is not None and share.transferred_file_id and share.transfer_status == "transferred":
+        drive_client_for(account).move_file(share.transferred_file_id, dest_folder)
+        file_id = share.transferred_file_id
+        if share.transferred_converted_file_id:
+            drive_client_for(account).move_file(
+                share.transferred_converted_file_id, dest_folder
+            )
+            converted_id = share.transferred_converted_file_id
+            converted_name = material.converted_external_name
+    else:
+        sender_account = material.cloud_account or _cloud_account_for(material.owner)
+        if sender_account is None:
+            raise GoogleDriveError("The sender's Google Drive isn't connected.")
+        copied = copy_cloud_file(
+            sender_account, material.external_file_id, account, dest_folder, filename
+        )
+        file_id = copied.get("id", "")
+        if material.converted_external_file_id:
+            converted = copy_cloud_file(
+                sender_account,
+                material.converted_external_file_id,
+                account,
+                dest_folder,
+                material.converted_external_name or (os.path.splitext(filename)[0] + ".pdf"),
+            )
+            converted_id = converted.get("id", "")
+            converted_name = converted.get("name", "")
+    clone = Material(
+        topic=dest_topic,
+        owner=user,
+        title=material.title,
+        file_type=material.file_type,
+        storage_provider="google_drive",
+        external_file_id=file_id,
+        external_name=filename,
+        external_mime_type=material.external_mime_type,
+        external_size=material.external_size,
+        cloud_account=account,
+        converted_external_file_id=converted_id,
+        converted_external_name=converted_name,
+    )
+    clone.save()
+    if share is not None:
+        share.transferred_file_id = file_id or share.transferred_file_id
+        share.transferred_converted_file_id = (
+            converted_id or share.transferred_converted_file_id
+        )
+        share.transfer_account = account
+        share.transfer_status = "saved_to_main"
+        share.saved_to_main_at = timezone.now()
+        share.save(
+            update_fields=[
+                "transferred_file_id",
+                "transferred_converted_file_id",
+                "transfer_account",
+                "transfer_status",
+                "saved_to_main_at",
+            ]
+        )
+    return clone
+
+
 @login_required
 @require_POST
 def shared_combine(request):
@@ -1022,7 +1730,10 @@ def shared_combine(request):
     usable = []
     for material in materials:
         try:
-            exists = bool(material.file.name) and default_storage.exists(material.file.name)
+            if material.is_cloud:
+                exists = bool(material.external_file_id)
+            else:
+                exists = bool(material.file and material.file.name) and default_storage.exists(material.file.name)
         except Exception:
             exists = False
         if exists:
@@ -1094,7 +1805,10 @@ def shared_combine(request):
     copied = 0
     for material in materials:
         try:
-            _copy_material(material, dest_topic, request.user)
+            if material.is_cloud:
+                _save_cloud_material_to_main(material, dest_topic, request.user)
+            else:
+                _copy_material(material, dest_topic, request.user)
             copied += 1
         except Exception:
             logger.exception("Failed to copy shared material %s while combining", material.pk)
@@ -1190,6 +1904,17 @@ def shared_unlock(request, pk):
         elif share.unlocked_at is None:
             share.unlocked_at = unlocked_at
             share.save(update_fields=["unlocked_at"])
+        # Password gate passed: NOW the cloud copies may be transferred into
+        # the receiver's Drive Shared folder (queued here, processed by the
+        # shared-list polling endpoint).
+        if share.password_group:
+            unlocked_shares = SharedAccess.objects.filter(
+                shared_with=request.user, password_group=share.password_group
+            ).select_related("material")
+        else:
+            unlocked_shares = [share]
+        for unlocked_share in unlocked_shares:
+            queue_share_for_transfer(unlocked_share)
         # Back to the shared page, anchored to the collection just unlocked —
         # entering the password must not open a viewer.
         return redirect(
@@ -1209,6 +1934,7 @@ def shared_revoke(request, pk):
         raise Http404
     title = share.target_title
     revoked_username = share.shared_with.username
+    cleanup_shared_copies([share])
     share.delete()
     if request.headers.get("X-Requested-With") == "fetch":
         return JsonResponse({"ok": True, "username": revoked_username})
@@ -1232,12 +1958,15 @@ def _posted_id_set(request, name):
 @require_POST
 def shared_delete_selected(request):
     share_ids = _posted_id_set(request, "share_ids")
-    shares = SharedAccess.objects.filter(
-        pk__in=share_ids,
-        shared_with=request.user,
+    shares = list(
+        SharedAccess.objects.filter(
+            pk__in=share_ids,
+            shared_with=request.user,
+        )
     )
-    removed = shares.count()
-    shares.delete()
+    removed = len(shares)
+    cleanup_shared_copies(shares)
+    SharedAccess.objects.filter(pk__in=[s.pk for s in shares]).delete()
     messages.success(
         request,
         f"Removed {removed} shared document access item{'s' if removed != 1 else ''}.",
@@ -1249,12 +1978,15 @@ def shared_delete_selected(request):
 @require_POST
 def shared_revoke_selected(request):
     share_ids = _posted_id_set(request, "share_ids")
-    shares = SharedAccess.objects.filter(
-        pk__in=share_ids,
-        shared_by=request.user,
+    shares = list(
+        SharedAccess.objects.filter(
+            pk__in=share_ids,
+            shared_by=request.user,
+        )
     )
-    revoked = shares.count()
-    shares.delete()
+    revoked = len(shares)
+    cleanup_shared_copies(shares)
+    SharedAccess.objects.filter(pk__in=[s.pk for s in shares]).delete()
     messages.success(
         request,
         f"Revoked {revoked} shared document access item{'s' if revoked != 1 else ''}.",

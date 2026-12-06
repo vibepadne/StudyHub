@@ -2,6 +2,18 @@
 {% load static %}
 {% block title %}My Subjects — StudyHub{% endblock %}
 {% block content %}
+{% if not google_drive_connected %}
+<div class="card drive-connect-banner">
+  <strong>Store your documents in Google Drive.</strong>
+  <span class="muted"> Connect your account and StudyHub will keep your files in a
+  <code>StudyHub/My Documents</code> folder in your Drive — nothing is stored on this server.</span>
+  {% if google_drive_configured %}
+    <a class="btn btn-primary btn-sm" href="{% url 'google-connect' %}?next=/dashboard/">Connect Google Drive</a>
+  {% else %}
+    <span class="badge">Google Drive isn't configured on this server yet</span>
+  {% endif %}
+</div>
+{% endif %}
 <div class="dashboard-header" id="dashboard-header">
   <div>
     <h1>My Study Material</h1>
@@ -116,7 +128,11 @@
       {% csrf_token %}
       <input type="file" name="file" required multiple accept=".pdf,.png,.jpg,.jpeg,.gif,.webp,.bmp,.svg,.doc,.docx,.txt,.rtf,.odt,.ppt,.pptx,.odp">
       <input type="text" name="title" placeholder="Title (optional)" maxlength="200">
-      <button type="submit" class="btn btn-primary btn-sm">Upload</button>
+      <button type="submit" class="btn btn-primary btn-sm">Upload to Drive</button>
+    </form>
+    <form class="drive-picker-form form-row">
+      {% csrf_token %}
+      <button type="submit" class="btn btn-ghost btn-sm">Import from Google Drive</button>
     </form>
     <form class="url-upload-form form-row">
       {% csrf_token %}
@@ -132,7 +148,12 @@
 <script>
   window.CSRF_TOKEN = "{{ csrf_token }}";
   window.MAX_UPLOAD_BYTES = Number("{{ max_upload_bytes|default:'4000000' }}") || 4000000;
+  window.GOOGLE_DRIVE_CONNECTED = {{ google_drive_connected|yesno:"true,false" }};
+  window.GOOGLE_CLIENT_ID = "{{ google_client_id|escapejs }}";
+  window.GOOGLE_PICKER_API_KEY = "{{ google_picker_api_key|escapejs }}";
   window.INITIAL_SUBJECT_ID = {{ initial_subject_id|default:"null" }};
 </script>
-<script src="{% static 'js/dashboard.js' %}?v=30"></script>
+<script src="https://apis.google.com/js/api.js"></script>
+<script src="https://accounts.google.com/gsi/client"></script>
+<script src="{% static 'js/dashboard.js' %}?v=31"></script>
 {% endblock %}

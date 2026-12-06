@@ -1,0 +1,64 @@
+# Google Drive setup
+
+Documents are stored in each user's own Google Drive under a `StudyHub/`
+folder (`My Documents/` for their library, `Shared/` for copies received
+from other users). The StudyHub server keeps only Drive file references.
+
+## 1. Create the Google Cloud project
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), create (or
+   pick) a project.
+2. Enable these APIs: **Google Drive API** and **Google Picker API**.
+3. Configure the **OAuth consent screen** (External):
+   - App name: `StudyHub`, support email: yours.
+   - Scopes used: `openid`, `email`,
+     `https://www.googleapis.com/auth/drive.file` (the app only touches
+     files/folders it creates, plus files picked with the Picker).
+   - While developing, add your own/test Google accounts under
+     **Test users**. Publishing the app (and any scope verification Google
+     requires) is needed before anyone outside the test-user list can
+     connect.
+
+## 2. Credentials
+
+Create both of these under **APIs & Services → Credentials**:
+
+- **OAuth client ID (Web application)** — your `GOOGLE_DRIVE_CLIENT_ID` /
+  `GOOGLE_DRIVE_CLIENT_SECRET`. Authorized redirect URIs:
+  - `http://localhost:8000/integrations/google/callback/`
+  - `https://<your-production-domain>/integrations/google/callback/`
+- **API key** — your `GOOGLE_PICKER_API_KEY`. Restrict it to the Picker API
+  (and Drive API if desired) and to your HTTP referrers
+  (`localhost:8000/*`, your production domain).
+
+## 3. Environment variables
+
+```ini
+GOOGLE_DRIVE_CLIENT_ID=...
+GOOGLE_DRIVE_CLIENT_SECRET=...
+GOOGLE_PICKER_API_KEY=...
+# Optional: encrypts stored OAuth refresh tokens (any secret works; it is
+# stretched into a Fernet key). Generate one with:
+#   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+GOOGLE_TOKEN_ENCRYPTION_KEY=...
+```
+
+Restart the server after changing them. Users then connect their Drive from
+**Profile → Google Drive**; the `StudyHub/My Documents` and
+`StudyHub/Shared` folders are created automatically.
+
+## Behavior notes
+
+- **Uploads** go browser → Google Drive directly (resumable upload sessions
+  created by the server), so the old 4 MB server limit no longer applies —
+  the user's Drive quota is the limit.
+- **Sharing a cloud document** copies it into the receiver's
+  `StudyHub/Shared/<sender>/<collection>/` folder. Password-protected
+  shares copy nothing until the receiver enters the password; unprotected
+  shares transfer immediately.
+- **Save to My Documents** moves that copy to
+  `My Documents/<subject>/<topic>/` in the receiver's Drive.
+- **Existing documents** stored on the server before this feature can be
+  moved over with **Profile → Google Drive → "Move my documents to Google
+  Drive"**; each file is verified in Drive before its server copy is
+  deleted.

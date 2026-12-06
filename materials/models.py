@@ -3,6 +3,7 @@ import os
 from django.conf import settings
 import uuid
 from django.db import models
+from django.urls import reverse
 
 
 def material_upload_path(instance, filename):
@@ -47,6 +48,9 @@ class Subject(models.Model):
     name = models.CharField(max_length=120)
     class_level = models.CharField(max_length=50)
     color = models.CharField(max_length=7, default="#6366f1")
+    # Folder in the owner's Google Drive (StudyHub/My Documents/<subject>/),
+    # created lazily; blank until the owner connects Drive and uses it.
+    google_folder_id = models.CharField(max_length=128, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -63,6 +67,8 @@ class Topic(models.Model):
     )
     name = models.CharField(max_length=200)
     order = models.PositiveIntegerField(default=0)
+    # Folder in the owner's Google Drive (…/<subject>/<topic>/), created lazily.
+    google_folder_id = models.CharField(max_length=128, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -73,6 +79,57 @@ class Topic(models.Model):
         return self.name
 
 
+class CloudAccount(models.Model):
+    """A user's connected Google Drive account.
+
+    The refresh token is stored encrypted (see materials/google_drive.py);
+    access tokens are short-lived and kept only in the cache. The folder IDs
+    point at the StudyHub tree the app creates in the user's Drive:
+    ``StudyHub/`` → ``My Documents/`` (own library) and ``Shared/`` (copies
+    received from other users).
+    """
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="cloud_account"
+    )
+    provider_email = models.EmailField(max_length=254, blank=True, default="")
+    provider_account_id = models.CharField(max_length=128, blank=True, default="")
+    refresh_token_encrypted = models.TextField(blank=True, default="")
+    scopes = models.CharField(max_length=500, blank=True, default="")
+    root_folder_id = models.CharField(max_length=128, blank=True, default="")
+    main_folder_id = models.CharField(max_length=128, blank=True, default="")
+    shared_folder_id = models.CharField(max_length=128, blank=True, default="")
+    connected_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["connected_at"]
+
+    def __str__(self):
+        return f"Google Drive ({self.provider_email or self.user.username})"
+
+    def set_refresh_token(self, raw_token):
+        from .google_drive import encrypt_text
+
+        self.refresh_token_encrypted = encrypt_text(raw_token) if raw_token else ""
+
+    def get_refresh_token(self):
+        from .google_drive import decrypt_text
+
+        return decrypt_text(self.refresh_token_encrypted)
+
+    def get_access_token(self, force_refresh=False):
+        from .google_drive import get_access_token_for_account
+
+        return get_access_token_for_account(self, force_refresh=force_refresh)
+
+
+STORAGE_PROVIDER_CHOICES = [
+    ("local", "Local (legacy, pre-migration)"),
+    ("google_drive", "Google Drive"),
+]
+
+
 class Material(models.Model):
     topic = models.ForeignKey(
         Topic, on_delete=models.CASCADE, related_name="materials"
@@ -81,11 +138,32 @@ class Material(models.Model):
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="materials"
     )
     title = models.CharField(max_length=200)
-    file = models.FileField(upload_to=material_upload_path)
+    # Legacy local file. New uploads go to Google Drive (see views); this
+    # stays populated only for documents not yet migrated to Drive.
+    file = models.FileField(upload_to=material_upload_path, blank=True, null=True)
     file_type = models.CharField(max_length=10, choices=FILE_TYPE_CHOICES)
     converted_pdf = models.FileField(
         upload_to="converted/", blank=True, null=True
     )
+    # ── Cloud storage (Google Drive) ────────────────────────────────────
+    storage_provider = models.CharField(
+        max_length=20, choices=STORAGE_PROVIDER_CHOICES, default="local", db_index=True
+    )
+    external_file_id = models.CharField(max_length=128, blank=True, default="", db_index=True)
+    external_name = models.CharField(max_length=255, blank=True, default="")
+    external_mime_type = models.CharField(max_length=150, blank=True, default="")
+    external_size = models.PositiveBigIntegerField(null=True, blank=True)
+    cloud_account = models.ForeignKey(
+        CloudAccount,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="materials",
+    )
+    converted_external_file_id = models.CharField(
+        max_length=128, blank=True, default=""
+    )
+    converted_external_name = models.CharField(max_length=255, blank=True, default="")
     uploaded_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -96,9 +174,46 @@ class Material(models.Model):
 
     def save(self, *args, **kwargs):
         if not self.file_type:
-            ext = os.path.splitext(self.file.name)[1].lower()
+            ext = os.path.splitext(self.source_name)[1].lower()
             self.file_type = EXTENSION_MAP.get(ext, "other")
         super().save(*args, **kwargs)
+
+    @property
+    def is_cloud(self):
+        return self.storage_provider == "google_drive" and bool(self.external_file_id)
+
+    @property
+    def source_name(self):
+        """Original filename whether the bytes live locally or in Drive."""
+        if self.external_name:
+            return self.external_name
+        if self.file:
+            return os.path.basename(self.file.name)
+        return ""
+
+    @property
+    def has_converted_pdf(self):
+        return bool(self.converted_pdf) or bool(self.converted_external_file_id)
+
+    @property
+    def viewer_url(self):
+        """URL the combined/shared viewers should preview for this material."""
+        if self.is_cloud:
+            kind = "converted" if (
+                self.converted_external_file_id and self.file_type != "pdf"
+            ) else "file"
+            return f"{reverse('material-stream', args=[self.pk])}?kind={kind}"
+        if self.file_type == "pdf":
+            return self.file.url if self.file else ""
+        if self.converted_pdf:
+            return self.converted_pdf.url
+        return self.file.url if self.file else ""
+
+    @property
+    def download_url(self):
+        if self.is_cloud:
+            return f"{reverse('material-stream', args=[self.pk])}?kind=file&download=1"
+        return self.file.url if self.file else ""
 
     @property
     def icon(self):
@@ -123,6 +238,18 @@ class MaterialTextIndex(models.Model):
 
     def __str__(self):
         return f"Text index for {self.material}"
+
+
+TRANSFER_STATUS_CHOICES = [
+    ("not_applicable", "Not applicable (legacy/local document)"),
+    ("pending_password", "Waiting for the receiver to enter the password"),
+    ("pending_connection", "Waiting for the receiver to connect Google Drive"),
+    ("queued", "Queued for transfer to the receiver's Drive"),
+    ("transferring", "Transferring to the receiver's Drive"),
+    ("transferred", "Copied into the receiver's Shared folder"),
+    ("failed", "Transfer failed"),
+    ("saved_to_main", "Saved into the receiver's My Documents"),
+]
 
 
 class SharedAccess(models.Model):
@@ -157,6 +284,34 @@ class SharedAccess(models.Model):
     )
     group_title = models.CharField(max_length=200, blank=True, default="")
     unlocked_at = models.DateTimeField(null=True, blank=True)
+    # ── Google Drive transfer to the receiver (cloud documents only) ────
+    # A password-protected share copies NOTHING into the receiver's Drive
+    # until the password is entered (status stays pending_password); a
+    # no-password share is queued immediately. The copy lands in the
+    # receiver's StudyHub/Shared/<sender>/<collection>/ folder.
+    transfer_status = models.CharField(
+        max_length=20,
+        choices=TRANSFER_STATUS_CHOICES,
+        default="not_applicable",
+        db_index=True,
+    )
+    transferred_file_id = models.CharField(max_length=128, blank=True, default="")
+    transferred_converted_file_id = models.CharField(
+        max_length=128, blank=True, default=""
+    )
+    transferred_folder_id = models.CharField(max_length=128, blank=True, default="")
+    provider_permission_id = models.CharField(max_length=128, blank=True, default="")
+    transfer_account = models.ForeignKey(
+        CloudAccount,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="received_transfers",
+    )
+    transfer_error = models.TextField(blank=True, default="")
+    transfer_attempts = models.PositiveIntegerField(default=0)
+    transferred_at = models.DateTimeField(null=True, blank=True)
+    saved_to_main_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
