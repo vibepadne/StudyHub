@@ -398,6 +398,20 @@ def _link_google_account(user, tokens, userinfo):
     Raises GoogleDriveError when Google granted no refresh token and none is
     already stored — without one Drive access dies within the hour.
     """
+    sub = str(userinfo.get("sub") or "")
+    if sub:
+        other = (
+            CloudAccount.objects.filter(provider_account_id=sub)
+            .exclude(user=user)
+            .select_related("user")
+            .first()
+        )
+        if other is not None:
+            raise GoogleDriveError(
+                "That Google account is already connected to another StudyHub "
+                f"account (@{other.user.username}). Use a different Google "
+                "account, or sign in with that one."
+            )
     account, _created = CloudAccount.objects.get_or_create(
         user=user,
         defaults={
@@ -533,54 +547,120 @@ def google_setup(request):
             "config": config,
             "has_secret": bool(config.client_secret_encrypted),
             "redirect_uri": redirect_uri,
-            "login_redirect_uri": request.build_absolute_uri(
-                reverse("google-login-callback")
-            ),
             "configured": google_configured(),
         },
     )
 
 
-@login_required
-def google_connect(request):
-    if not google_configured():
-        messages.error(
-            request,
-            "Google Drive isn't configured on this server yet — an admin can "
-            "add the credentials at /integrations/google/setup/ (or set "
-            "GOOGLE_DRIVE_CLIENT_ID / GOOGLE_DRIVE_CLIENT_SECRET in .env; "
-            "see docs/google-drive-setup.md), then try again.",
-        )
-        return redirect("profile")
+GOOGLE_DRIVE_NOT_CONFIGURED = (
+    "Google Drive isn't configured on this server yet — an admin can add the "
+    "credentials at /integrations/google/setup/ (or set GOOGLE_DRIVE_CLIENT_ID "
+    "/ GOOGLE_DRIVE_CLIENT_SECRET in .env; see docs/google-drive-setup.md), "
+    "then try again."
+)
+
+
+def _start_google_oauth(request, flow, next_url):
+    """Remember the flow + CSRF state, then send the user to Google.
+
+    Both flows share ONE redirect URI (/integrations/google/callback/) so the
+    Google Cloud OAuth client needs only a single authorized URI.
+    """
     state = new_oauth_state()
-    request.session["google_oauth_state"] = state
-    nxt = request.GET.get("next") or ""
-    if nxt.startswith("/") and not nxt.startswith("//"):
-        request.session["google_oauth_next"] = nxt
+    request.session["google_oauth"] = {
+        "state": state,
+        "flow": flow,
+        "next": next_url,
+    }
     redirect_uri = request.build_absolute_uri(reverse("google-callback"))
     return redirect(build_authorize_url(state, redirect_uri))
 
 
+def _pop_google_oauth(request):
+    data = request.session.pop("google_oauth", None)
+    if isinstance(data, dict):
+        return data
+    # Sessions started before the two flows were unified.
+    state = request.session.pop("google_oauth_state", None)
+    if state:
+        return {
+            "state": state,
+            "flow": "connect",
+            "next": request.session.pop("google_oauth_next", ""),
+        }
+    state = request.session.pop("google_login_state", None)
+    if state:
+        return {
+            "state": state,
+            "flow": "login",
+            "next": request.session.pop("google_login_next", ""),
+        }
+    return {}
+
+
 @login_required
-def google_callback(request):
-    expected_state = request.session.pop("google_oauth_state", None)
-    if expected_state and request.GET.get("state") != expected_state:
-        messages.error(request, "Google connection failed. Please try again.")
+def google_connect(request):
+    if not google_configured():
+        messages.error(request, GOOGLE_DRIVE_NOT_CONFIGURED)
         return redirect("profile")
+    next_url = _safe_next_url(request.GET.get("next"), reverse("profile"))
+    return _start_google_oauth(request, "connect", next_url)
+
+
+def google_login(request):
+    """Log in (or sign up) with Google — which also connects their Drive.
+
+    One OAuth consent grants both sign-in identity (openid/email/profile)
+    and Drive access (drive.file, offline refresh token), so a Google user
+    never needs the separate Profile → Connect step.
+    """
+    if request.user.is_authenticated:
+        return redirect("dashboard")
+    if not google_configured():
+        messages.error(request, GOOGLE_DRIVE_NOT_CONFIGURED)
+        return redirect("login")
+    next_url = _safe_next_url(request.GET.get("next"), reverse("dashboard"))
+    return _start_google_oauth(request, "login", next_url)
+
+
+def google_callback(request):
+    """Single OAuth callback for both the connect and login flows."""
+    oauth = _pop_google_oauth(request)
+    url_name = request.resolver_match.url_name if request.resolver_match else ""
+    flow = oauth.get("flow") or ("login" if url_name == "google-login-callback" else "connect")
+    fallback = "login" if flow == "login" else "profile"
+    expected_state = oauth.get("state")
+    if expected_state and request.GET.get("state") != expected_state:
+        messages.error(request, "Google sign-in failed. Please try again.")
+        return redirect(fallback)
     code = request.GET.get("code") or ""
     if not code:
-        messages.error(request, "Google connection was cancelled.")
-        return redirect("profile")
+        messages.error(
+            request,
+            "Google sign-in was cancelled."
+            if flow == "login"
+            else "Google connection was cancelled.",
+        )
+        return redirect(fallback)
     redirect_uri = request.build_absolute_uri(reverse("google-callback"))
     try:
         tokens = exchange_code(code, redirect_uri)
     except GoogleDriveError as exc:
         messages.error(request, str(exc))
-        return redirect("profile")
+        return redirect(fallback)
     if not tokens.get("access_token"):
         messages.error(request, "Google didn't return an access token. Try again.")
-        return redirect("profile")
+        return redirect(fallback)
     userinfo = fetch_userinfo(tokens["access_token"]) or {}
+    if flow == "login":
+        return _finish_google_login(request, tokens, userinfo, oauth.get("next"))
+    return _finish_google_connect(request, tokens, userinfo, oauth.get("next"))
+
+
+def _finish_google_connect(request, tokens, userinfo, next_url):
+    if not request.user.is_authenticated:
+        messages.error(request, "Log in first, then connect Google Drive.")
+        return redirect("login")
     try:
         account = _link_google_account(request.user, tokens, userinfo)
     except GoogleDriveError as exc:
@@ -601,56 +681,12 @@ def google_callback(request):
         )
     # Anything shared with this user while they were unconnected can go now.
     queue_pending_connection_transfers(request.user)
-    nxt = request.session.pop("google_oauth_next", "") or reverse("profile")
-    return redirect(nxt)
+    return redirect(_safe_next_url(next_url, reverse("profile")))
 
 
-def google_login(request):
-    """Log in (or sign up) with Google — which also connects their Drive.
-
-    One OAuth consent grants both sign-in identity (openid/email/profile)
-    and Drive access (drive.file, offline refresh token), so a Google user
-    never needs the separate Profile → Connect step.
-    """
-    if request.user.is_authenticated:
-        return redirect("dashboard")
-    if not google_configured():
-        messages.error(
-            request,
-            "Google sign-in isn't configured on this server yet — an admin can "
-            "add the credentials at /integrations/google/setup/.",
-        )
-        return redirect("login")
-    state = new_oauth_state()
-    request.session["google_login_state"] = state
-    request.session["google_login_next"] = _safe_next_url(
-        request.GET.get("next"), reverse("dashboard")
-    )
-    redirect_uri = request.build_absolute_uri(reverse("google-login-callback"))
-    return redirect(build_authorize_url(state, redirect_uri))
-
-
-def google_login_callback(request):
-    expected_state = request.session.pop("google_login_state", None)
-    if expected_state and request.GET.get("state") != expected_state:
-        messages.error(request, "Google sign-in failed. Please try again.")
-        return redirect("login")
-    code = request.GET.get("code") or ""
-    if not code:
-        messages.error(request, "Google sign-in was cancelled.")
-        return redirect("login")
-    redirect_uri = request.build_absolute_uri(reverse("google-login-callback"))
+def _finish_google_login(request, tokens, userinfo, next_url):
     try:
-        tokens = exchange_code(code, redirect_uri)
-    except GoogleDriveError as exc:
-        messages.error(request, str(exc))
-        return redirect("login")
-    if not tokens.get("access_token"):
-        messages.error(request, "Google didn't return an access token. Try again.")
-        return redirect("login")
-    userinfo = fetch_userinfo(tokens["access_token"]) or {}
-    try:
-        user, created = _resolve_google_login_user(userinfo)
+        user, _created = _resolve_google_login_user(userinfo)
     except GoogleDriveError as exc:
         messages.error(request, str(exc))
         return redirect("login")
@@ -687,8 +723,7 @@ def google_login_callback(request):
                 "automatically on your first upload.",
             )
         queue_pending_connection_transfers(user)
-    nxt = request.session.pop("google_login_next", "") or reverse("dashboard")
-    return redirect(_safe_next_url(nxt, reverse("dashboard")))
+    return redirect(_safe_next_url(next_url, reverse("dashboard")))
 
 
 @login_required
@@ -1011,9 +1046,14 @@ def transfer_process(request):
     return JsonResponse(process_queued_transfers(request.user, limit=3))
 
 
-def _convert_pending(topics):
+def _convert_pending(topics, user=None):
     for topic in topics:
         for material in topic.materials.all():
+            # Conversion writes the PDF back into the owner's Drive folder,
+            # so only the owner may trigger it (a recipient viewing a shared
+            # document must not write into the sender's Drive).
+            if user is not None and material.owner_id != user.id:
+                continue
             if material.has_converted_pdf:
                 continue
             if material.file_type == "doc":
@@ -1113,7 +1153,7 @@ def subject_viewer(request, subject_id):
             raise Http404
     else:
         topics = subject.topics.prefetch_related("materials")
-    _convert_pending(topics)
+    _convert_pending(topics, request.user)
     return render(
         request,
         "viewer.html",
@@ -1135,7 +1175,7 @@ def topic_viewer(request, topic_id):
     single_material = None
     if material_id and material_id.isdigit():
         single_material = get_object_or_404(topic.materials, pk=int(material_id))
-    _convert_pending(topics)
+    _convert_pending(topics, request.user)
     return render(
         request,
         "viewer.html",
@@ -1158,7 +1198,7 @@ def material_viewer(request, material_id):
         topic__subject__owner=request.user,
     )
     topic = material.topic
-    _convert_pending([topic])
+    _convert_pending([topic], request.user)
     return render(
         request,
         "viewer.html",
@@ -1756,7 +1796,7 @@ def shared_combined(request):
         key=lambda t: max(m.uploaded_at for m in t.materials.all()),
         reverse=True,
     )
-    _convert_pending(topics)
+    _convert_pending(topics, request.user)
     # The multi-document viewer is reused by the dashboard and the shared
     # page. Keep its back link in context instead of always pointing at the
     # shared list.
@@ -2095,7 +2135,7 @@ def shared_open(request, pk):
     ai_subject_id = share.subject_id
     if not ai_subject_id:
         ai_subject_id = share.topic.subject_id if share.topic_id else share.material.topic.subject_id
-    _convert_pending(topics)
+    _convert_pending(topics, request.user)
     return render(
         request,
         "sharing/shared_viewer.html",

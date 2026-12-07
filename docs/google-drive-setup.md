@@ -26,13 +26,11 @@ from other users). The StudyHub server keeps only Drive file references.
 Create both of these under **APIs & Services → Credentials**:
 
 - **OAuth client ID (Web application)** — your `GOOGLE_DRIVE_CLIENT_ID` /
-  `GOOGLE_DRIVE_CLIENT_SECRET`. Authorized redirect URIs (add both pairs —
-  the `login-callback` pair powers **Login with Google**, which signs the
-  user in *and* connects their Drive in the same step):
+  `GOOGLE_DRIVE_CLIENT_SECRET`. Authorized redirect URI (one is enough for
+  both Connect Google Drive and Login with Google — the host/scheme/port
+  must exactly match the address you use in the browser):
   - `http://localhost:8000/integrations/google/callback/`
-  - `http://localhost:8000/integrations/google/login-callback/`
   - `https://<your-production-domain>/integrations/google/callback/`
-  - `https://<your-production-domain>/integrations/google/login-callback/`
 - **API key** — your `GOOGLE_PICKER_API_KEY`. Restrict it to the Picker API
   (and Drive API if desired) and to your HTTP referrers
   (`localhost:8000/*`, your production domain).

@@ -24,6 +24,7 @@ import mimetypes
 import os
 import re
 import secrets
+import tempfile
 
 import requests
 from django.conf import settings
@@ -144,6 +145,43 @@ def build_authorize_url(state, redirect_uri):
     return f"{AUTHORIZE_URL}?{urlencode(params)}"
 
 
+def _google_token_error(response):
+    """Turn Google's OAuth error payload into an actionable message."""
+    try:
+        payload = response.json() or {}
+    except ValueError:
+        payload = {}
+    code = str(payload.get("error") or "")
+    description = str(payload.get("error_description") or "")
+    if code == "redirect_uri_mismatch":
+        return (
+            "Google rejected the redirect URI. In Google Cloud Console → "
+            "Credentials → your OAuth web client, add the exact URI ending in "
+            "/integrations/google/callback/ that matches the address you use in "
+            "the browser (scheme, host and port must match exactly, e.g. "
+            "http://localhost:8000 vs http://127.0.0.1:8000), then try again."
+        )
+    if code == "invalid_client":
+        return (
+            "Google didn't recognise this app's OAuth client. Check the client "
+            "ID and secret on /integrations/google/setup/."
+        )
+    if code == "access_denied":
+        return (
+            "Google denied access. If you didn't cancel, this Google account "
+            "may not be allowed to use the app yet — the admin needs to publish "
+            "the OAuth consent screen (or add you as a test user)."
+        )
+    if code == "invalid_grant":
+        return (
+            "Google no longer accepts this connection (it expired or was "
+            "revoked). Connect Google Drive again."
+        )
+    if description:
+        return f"Google error: {code or 'unknown'} — {description}"
+    return f"Google error: {code or 'unknown'} (HTTP {response.status_code})"
+
+
 def exchange_code(code, redirect_uri):
     """Swap an authorization code for tokens. Returns the token payload."""
     response = requests.post(
@@ -158,9 +196,7 @@ def exchange_code(code, redirect_uri):
         timeout=30,
     )
     if response.status_code != 200:
-        raise GoogleDriveError(
-            "Google didn't accept the connection. Please try connecting again."
-        )
+        raise GoogleDriveError(_google_token_error(response))
     return response.json()
 
 
@@ -210,9 +246,18 @@ def get_access_token_for_account(account, force_refresh=False):
         timeout=30,
     )
     if response.status_code != 200:
+        error_code = ""
+        try:
+            error_code = str((response.json() or {}).get("error") or "")
+        except ValueError:
+            error_code = ""
+        if error_code == "invalid_grant" or "invalid_grant" in (response.text or ""):
+            raise GoogleDriveError(
+                "Your Google Drive connection expired or was revoked. "
+                "Reconnect it from your profile (or sign in with Google again)."
+            )
         raise GoogleDriveError(
-            "Your Google Drive connection has expired. "
-            "Reconnect it from your profile."
+            "Google Drive is temporarily unavailable. Please try again in a moment."
         )
     access_token = (response.json() or {}).get("access_token", "")
     if access_token:
@@ -237,6 +282,44 @@ def sanitize_folder_name(name, fallback="Folder"):
     cleaned = _INVALID_FOLDER_CHARS.sub(" ", str(name or "")).strip()
     cleaned = re.sub(r"\s+", " ", cleaned)[:200].strip()
     return cleaned or fallback
+
+
+class _SizedStream:
+    """Iterable with a known length.
+
+    requests inspects ``__len__`` to send an exact Content-Length; without it
+    it would switch to chunked transfer encoding, which Google's resumable
+    upload endpoint rejects.
+    """
+
+    def __init__(self, iterable, size):
+        self._iterable = iterable
+        self._size = int(size)
+
+    def __iter__(self):
+        return iter(self._iterable)
+
+    def __len__(self):
+        return self._size
+
+
+def _spool_stream(stream):
+    """Write an iterable/file-like stream to a temp file; return its path."""
+    handle = tempfile.NamedTemporaryFile(delete=False, suffix=".upload")
+    try:
+        if hasattr(stream, "read"):
+            while True:
+                chunk = stream.read(256 * 1024)
+                if not chunk:
+                    break
+                handle.write(chunk)
+        else:
+            for chunk in stream:
+                if chunk:
+                    handle.write(chunk)
+    finally:
+        handle.close()
+    return handle.name
 
 
 # ── Drive client (bound to one connected account) ─────────────────────────
@@ -405,20 +488,47 @@ class GoogleDriveClient:
             or mimetypes.guess_type(filename)[0]
             or "application/octet-stream"
         )
-        session_uri = self.create_resumable_upload(
-            {"name": filename, "parents": [folder_id]}, size=size, content_type=mime
-        )
+        size = int(size or 0)
+        temp_path = None
+        handle = stream
         try:
-            response = requests.put(
-                session_uri,
-                data=stream,
-                headers={"Content-Type": mime, "Content-Length": str(int(size))},
-                timeout=1800,
+            if size <= 0:
+                # Unknown length (e.g. a Drive download without
+                # Content-Length): spool to a temp file so the resumable
+                # session gets an exact size, then upload it.
+                temp_path = _spool_stream(stream)
+                size = os.path.getsize(temp_path)
+                handle = open(temp_path, "rb")
+            session_uri = self.create_resumable_upload(
+                {"name": filename, "parents": [folder_id]},
+                size=size,
+                content_type=mime,
             )
-        except requests.RequestException as exc:
-            raise GoogleDriveError(
-                "Couldn't finish uploading to Google Drive. Please try again."
-            ) from exc
+            # requests only sends Content-Length (instead of chunked) when the
+            # body has a known length; a bare generator has none, and sending
+            # both headers makes Google reject the upload.
+            body = handle if hasattr(handle, "read") else _SizedStream(handle, size)
+            try:
+                response = requests.put(
+                    session_uri,
+                    data=body,
+                    headers={"Content-Type": mime},
+                    timeout=1800,
+                )
+            except requests.RequestException as exc:
+                raise GoogleDriveError(
+                    "Couldn't finish uploading to Google Drive. Please try again."
+                ) from exc
+        finally:
+            if temp_path:
+                try:
+                    handle.close()
+                except Exception:
+                    pass
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
         if response.status_code >= 400:
             raise GoogleDriveError(_google_error_message(response))
         try:
@@ -540,13 +650,40 @@ def _google_error_message(response):
 # ── StudyHub folder tree ──────────────────────────────────────────────────
 
 
+def _folder_exists(client, folder_id):
+    """True if the stored folder ID still points at a live Drive folder.
+
+    A folder the user deleted (or moved out of the app's reach) is treated as
+    missing so the tree is recreated instead of failing every upload with 404.
+    """
+    if not folder_id:
+        return False
+    try:
+        meta = client.get_metadata(folder_id, fields="id,mimeType,trashed")
+    except GoogleDriveError as exc:
+        if "no longer in Google Drive" in str(exc):
+            return False
+        raise
+    return meta.get("mimeType") == FOLDER_MIME and not meta.get("trashed")
+
+
 def ensure_studyhub_tree(account):
     """Create/verify StudyHub/, My Documents/ and Shared/; cache the IDs."""
     client = drive_client_for(account)
+    # Self-heal: a stored ID whose folder was deleted in Drive is cleared so
+    # the folder is recreated (otherwise every upload would fail with 404).
+    if account.root_folder_id and not _folder_exists(client, account.root_folder_id):
+        account.root_folder_id = ""
+        account.main_folder_id = ""
+        account.shared_folder_id = ""
     root_id = account.root_folder_id or client.ensure_folder(STUDYHUB_ROOT_NAME)
+    if account.main_folder_id and not _folder_exists(client, account.main_folder_id):
+        account.main_folder_id = ""
     main_id = account.main_folder_id or client.ensure_folder(
         MAIN_FOLDER_NAME, root_id
     )
+    if account.shared_folder_id and not _folder_exists(client, account.shared_folder_id):
+        account.shared_folder_id = ""
     shared_id = account.shared_folder_id or client.ensure_folder(
         SHARED_FOLDER_NAME, root_id
     )
@@ -560,8 +697,6 @@ def ensure_studyhub_tree(account):
 
 
 def _main_folder_id(account):
-    if account.main_folder_id:
-        return account.main_folder_id
     return ensure_studyhub_tree(account)[1]
 
 
@@ -569,9 +704,10 @@ def ensure_subject_folder(subject):
     account = getattr(subject.owner, "cloud_account", None)
     if account is None:
         raise GoogleDriveError("Connect Google Drive before uploading documents.")
-    if subject.google_folder_id:
-        return subject.google_folder_id
     client = drive_client_for(account)
+    if subject.google_folder_id and _folder_exists(client, subject.google_folder_id):
+        return subject.google_folder_id
+    subject.google_folder_id = ""
     name = sanitize_folder_name(f"{subject.name} ({subject.class_level})")
     folder_id = client.ensure_folder(name, _main_folder_id(account))
     subject.google_folder_id = folder_id
@@ -580,13 +716,14 @@ def ensure_subject_folder(subject):
 
 
 def ensure_topic_folder(topic):
-    if topic.google_folder_id:
-        return topic.google_folder_id
-    subject_folder = ensure_subject_folder(topic.subject)
     account = getattr(topic.subject.owner, "cloud_account", None)
     if account is None:
         raise GoogleDriveError("Connect Google Drive before uploading documents.")
     client = drive_client_for(account)
+    if topic.google_folder_id and _folder_exists(client, topic.google_folder_id):
+        return topic.google_folder_id
+    topic.google_folder_id = ""
+    subject_folder = ensure_subject_folder(topic.subject)
     folder_id = client.ensure_folder(
         sanitize_folder_name(topic.name), subject_folder
     )
@@ -603,8 +740,7 @@ def ensure_shared_collection_folder(share):
         raise GoogleDriveError(
             "The recipient hasn't connected Google Drive yet."
         )
-    if not account.shared_folder_id:
-        ensure_studyhub_tree(account)
+    ensure_studyhub_tree(account)
     client = drive_client_for(account)
     try:
         sender_name = share.shared_by.profile.display_name

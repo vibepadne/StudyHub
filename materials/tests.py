@@ -2030,7 +2030,17 @@ class _FakeDriveClient:
         return "https://upload.example/session"
 
     def get_metadata(self, file_id, fields=None):
-        return dict(self.metadata[file_id])
+        if file_id in self.metadata:
+            return dict(self.metadata[file_id])
+        # Unknown IDs are treated as existing folders so the folder-verifying
+        # code paths behave like a healthy Drive by default; tests that need a
+        # stale/trashed folder put an entry in self.metadata.
+        return {
+            "id": file_id,
+            "name": file_id,
+            "mimeType": "application/vnd.google-apps.folder",
+            "parents": [],
+        }
 
     def upload_bytes_to_folder(self, data, filename, folder_id, content_type=None):
         return {
@@ -2420,6 +2430,26 @@ class GoogleDriveTests(TestCase):
         config.refresh_from_db()
         self.assertEqual(config.get_client_secret(), "setup-secret-value")
 
+    def test_stale_drive_folder_is_recreated(self):
+        from .google_drive import FOLDER_MIME, ensure_subject_folder
+
+        subject = Subject.objects.create(
+            owner=self.sender, name="Stale", class_level="G1"
+        )
+        subject.google_folder_id = "deleted-folder"
+        subject.save(update_fields=["google_folder_id"])
+        self.fake.metadata["deleted-folder"] = {
+            "id": "deleted-folder",
+            "mimeType": FOLDER_MIME,
+            "trashed": True,
+        }
+        with patch("materials.google_drive.drive_client_for", return_value=self.fake):
+            folder_id = ensure_subject_folder(subject)
+        self.assertNotEqual(folder_id, "deleted-folder")
+        subject.refresh_from_db()
+        self.assertEqual(subject.google_folder_id, folder_id)
+        self.assertTrue(folder_id)
+
     def test_migration_moves_local_file_to_drive(self):
         from .transfers import migrate_local_materials
 
@@ -2545,3 +2575,72 @@ class GoogleLoginTests(TestCase):
             response = self.client.get(reverse("google-login"))
         self.assertEqual(response.status_code, 302)
         self.assertIn(reverse("login"), response.url)
+
+    def _configure_app(self):
+        config = GoogleDriveAppConfig.get_solo()
+        config.client_id = "test-client-id"
+        config.set_client_secret("test-secret")
+        config.save()
+        return config
+
+    def _redirect_uri_param(self, response):
+        from urllib.parse import parse_qs, urlparse
+
+        query = parse_qs(urlparse(response.url).query)
+        return query["redirect_uri"][0]
+
+    def test_connect_and_login_share_one_redirect_uri(self):
+        # A single authorized URI in Google Cloud covers both flows, which
+        # removes the most common redirect_uri_mismatch failure.
+        self._configure_app()
+        login = self.client.get(reverse("google-login"))
+        self.assertEqual(
+            self._redirect_uri_param(login),
+            "http://testserver" + reverse("google-callback"),
+        )
+        user = User.objects.create_user("guri", password="test12345")
+        self.client.force_login(user)
+        connect = self.client.get(reverse("google-connect"))
+        self.assertEqual(
+            self._redirect_uri_param(connect),
+            "http://testserver" + reverse("google-callback"),
+        )
+
+    def test_exchange_code_surfaces_google_error_codes(self):
+        from .google_drive import GoogleDriveError, exchange_code
+
+        with patch(
+            "materials.google_drive.requests.post",
+            return_value=FakeResponse(
+                status_code=400, json_data={"error": "redirect_uri_mismatch"}
+            ),
+        ):
+            with self.assertRaises(GoogleDriveError) as ctx:
+                exchange_code("code", "http://testserver/integrations/google/callback/")
+        self.assertIn("redirect URI", str(ctx.exception))
+        self.assertIn("Credentials", str(ctx.exception))
+
+    def test_sized_stream_reports_length_for_requests(self):
+        from .google_drive import _SizedStream
+
+        stream = _SizedStream(iter([b"ab", b"cd"]), 4)
+        self.assertEqual(len(stream), 4)
+        self.assertEqual(b"".join(stream), b"abcd")
+
+    def test_google_account_cannot_be_linked_to_two_users(self):
+        from .google_drive import GoogleDriveError
+        from .views import _link_google_account
+
+        first = User.objects.create_user("linkfirst", password="test12345")
+        second = User.objects.create_user("linksecond", password="test12345")
+        CloudAccount.objects.create(user=first, provider_account_id="G-SAME")
+        with self.assertRaises(GoogleDriveError) as ctx:
+            _link_google_account(
+                second,
+                {"access_token": "t", "refresh_token": "r"},
+                {"sub": "G-SAME", "email": "same@example.com"},
+            )
+        self.assertIn("already connected", str(ctx.exception))
+        self.assertFalse(CloudAccount.objects.filter(user=second).exists())
+
+
