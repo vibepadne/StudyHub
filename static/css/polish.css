@@ -1,0 +1,194 @@
+/* ==========================================================================
+   StudyHub — final polish layer
+   Loaded after ui-refresh.css. Additive only: no layout rewrites, no theme or
+   palette changes, and NO gradients (solid surfaces from existing tokens).
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   1. Google Drive UI (dashboard banner, picker form, profile section)
+   -------------------------------------------------------------------------- */
+
+.drive-connect-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem 0.9rem;
+  margin-bottom: 1rem;
+  padding: 0.9rem 1.05rem;
+  border-left: 3px solid var(--ui-accent);
+}
+
+.drive-connect-banner .muted {
+  flex: 1 1 22rem;
+  min-width: 0;
+}
+
+.drive-connect-banner code,
+.drive-section code {
+  padding: 0.1em 0.35em;
+  border: 1px solid var(--ui-line);
+  border-radius: 5px;
+  background: var(--ui-surface-2);
+  font-size: 0.85em;
+  white-space: nowrap;
+}
+
+.drive-connect-banner .btn {
+  flex: 0 0 auto;
+}
+
+.drive-picker-form {
+  align-items: center;
+}
+
+.drive-section h3 {
+  margin-bottom: 0.5rem;
+}
+
+.drive-section .profile-form {
+  margin-top: 0.75rem;
+}
+
+/* Transfer-state badges in the shared list stay on one line at the end. */
+.doc-option .badge {
+  white-space: nowrap;
+}
+
+/* --------------------------------------------------------------------------
+   2. Interaction feedback consistency
+   -------------------------------------------------------------------------- */
+
+.btn:disabled,
+button:disabled,
+input[type="submit"]:disabled {
+  cursor: not-allowed;
+}
+
+.btn:not(:disabled):active {
+  transform: translateY(1px);
+}
+
+[aria-busy="true"] {
+  cursor: progress;
+}
+
+/* Clickable subject cards are keyboard-operable (see dashboard.js). */
+.subject-card[role="button"] {
+  cursor: pointer;
+}
+
+.subject-card[role="button"]:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--ui-bg),
+    0 0 0 4px var(--ui-accent),
+    var(--shadow);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn:not(:disabled):active {
+    transform: none;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   3. Small native elements
+   -------------------------------------------------------------------------- */
+
+details {
+  border: 1px solid var(--ui-line);
+  border-radius: var(--radius-sm);
+  padding: 0.45rem 0.75rem;
+}
+
+details + details {
+  margin-top: 0.5rem;
+}
+
+summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+summary:hover {
+  color: var(--ui-accent);
+}
+
+summary:focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* --------------------------------------------------------------------------
+   4. Print: clean study material (notes, viewer, shared documents)
+   -------------------------------------------------------------------------- */
+
+@media print {
+  .navbar,
+  .footer,
+  .bg-fx,
+  .scroll-progress,
+  .viewer-toc,
+  .viewer-toc-reopen,
+  .viewer-toc-backdrop,
+  .back-to-top,
+  .material-actions,
+  .ai-dock,
+  .ai-drawer,
+  .shared-sidebar,
+  .shared-sidebar-reopen,
+  .shared-sidebar-backdrop,
+  .shared-selection-bar,
+  .combine-bar,
+  .see-more-wrap,
+  .flash-messages,
+  #dashboard-selection-bar,
+  .search-overlay,
+  .cmdk-backdrop {
+    display: none !important;
+  }
+
+  html,
+  body {
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  .page-sheet,
+  .viewer-main,
+  .card,
+  .material-block.card,
+  .topic-card,
+  .subject-card,
+  .share-group,
+  .topic-group {
+    background: #fff !important;
+    color: #000 !important;
+    box-shadow: none !important;
+    border-color: #ccc !important;
+  }
+
+  a {
+    color: #000 !important;
+    text-decoration: underline;
+  }
+
+  .material-block,
+  .topic-group,
+  .share-group {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .pdf-frame {
+    width: 100% !important;
+    height: auto !important;
+    min-height: 85vh;
+  }
+
+  .image-frame {
+    max-width: 100% !important;
+    height: auto !important;
+  }
+}

@@ -250,6 +250,18 @@ function buildSubjectCard(s) {
     } finally { subjectSelect.disabled = false; }
   });
   card.addEventListener("click", () => openSubject(s));
+  // The card is a click target, so it must also work from the keyboard.
+  card.tabIndex = 0;
+  card.setAttribute("role", "button");
+  card.setAttribute("aria-label", `Open subject ${s.name}`);
+  card.addEventListener("keydown", (event) => {
+    // Ignore keys bubbling up from the checkbox (or any other control).
+    if (event.target !== card) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      openSubject(s);
+    }
+  });
   return card;
 }
 

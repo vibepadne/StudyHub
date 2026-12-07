@@ -133,7 +133,8 @@
         {% endif %}
 
         <strong>{{ group.title|default:"Shared document section" }}</strong>
-        <span class="muted">{{ group.doc_count }} file{{ group.doc_count|pluralize }}{% if group.password_share.shared_by %} — by {{ group.password_share.shared_by.profile.display_name|default:group.password_share.shared_by.username }}{% endif %}</span>
+        {# A locked collection must not reveal how many documents it holds. #}
+        <span class="muted">{% if not group.locked %}{{ group.doc_count }} file{{ group.doc_count|pluralize }}{% endif %}{% if group.password_share.shared_by %} — by {{ group.password_share.shared_by.profile.display_name|default:group.password_share.shared_by.username }}{% endif %}</span>
 
         {# ── LOCKED: show badge + unlock button; contents stay hidden ── #}
         {% if group.locked %}

@@ -5,6 +5,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>{% block title %}StudyHub{% endblock %}</title>
+  <meta name="description" content="StudyHub keeps your study material organized by class and subject, and opens every related document together in one combined viewer.">
   <meta name="theme-color" content="#0B0C0E" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#F3F1EA" media="(prefers-color-scheme: light)">
   <script>
@@ -22,6 +23,7 @@
   <link rel="stylesheet" href="{% static 'css/style.css' %}?v=106">
   <link rel="stylesheet" href="{% static 'css/responsive.css' %}?v=2">
   <link rel="stylesheet" href="{% static 'css/ui-refresh.css' %}?v=10">
+  <link rel="stylesheet" href="{% static 'css/polish.css' %}?v=1">
 </head>
 <body class="{% block body_class %}{% endblock %}">
   <a class="skip-link" href="#main-content">Skip to content</a>
@@ -41,6 +43,7 @@
           </a>
           {% if user.is_authenticated %}
             <button type="button" class="nav-search" id="nav-search-trigger"
+                    aria-label="Search subjects, topics and documents"
                     title="Search everything — Ctrl+S">
               <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/>
@@ -110,7 +113,7 @@
         {% if messages %}
           <div class="flash-messages" aria-live="polite">
             {% for message in messages %}
-              <div class="alert alert-{{ message.tags }} flash-message" role="status">
+              <div class="alert alert-{{ message.tags }} flash-message" role="{% if message.tags == 'error' %}alert{% else %}status{% endif %}">
                 <span class="flash-message-text">{{ message }}</span>
                 <button type="button" class="flash-close" aria-label="Dismiss message">&times;</button>
               </div>
@@ -273,6 +276,30 @@
         io.observe(el);
       });
     });
+  </script>
+  <script>
+    // Full-page form submissions get instant feedback: the submit button
+    // locks (preventing double posts) while the browser navigates. Forms
+    // handled by JS call preventDefault(), so they are left alone.
+    (() => {
+      document.addEventListener("submit", (event) => {
+        if (event.defaultPrevented) return;
+        const form = event.target;
+        if (!(form instanceof HTMLFormElement)) return;
+        if ((form.method || "get").toLowerCase() === "get") return;
+        const btn = form.querySelector('button[type="submit"], input[type="submit"]');
+        if (btn && !btn.disabled) {
+          btn.dataset.idleLabel = btn.textContent;
+          btn.disabled = true;
+          btn.textContent = "Working…";
+          setTimeout(() => {
+            btn.disabled = false;
+            btn.textContent = btn.dataset.idleLabel || "Submit";
+          }, 15000);
+        }
+        form.setAttribute("aria-busy", "true");
+      });
+    })();
   </script>
   <script src="{% static 'js/password_toggle.js' %}?v=1"></script>
   <script src="{% static 'js/theme_toggle.js' %}?v=1"></script>
