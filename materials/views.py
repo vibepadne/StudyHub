@@ -33,6 +33,7 @@ from .google_drive import (
     ensure_topic_folder,
     exchange_code,
     fetch_userinfo,
+    google_config_source,
     google_configured,
     invalidate_access_token,
     new_oauth_state,
@@ -548,6 +549,7 @@ def google_setup(request):
             "has_secret": bool(config.client_secret_encrypted),
             "redirect_uri": redirect_uri,
             "configured": google_configured(),
+            "config_source": google_config_source(),
         },
     )
 

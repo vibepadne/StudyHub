@@ -15,6 +15,7 @@ from django.views.decorators.http import require_GET, require_POST
 from materials.google_drive import (
     get_oauth_client_id,
     get_picker_api_key,
+    google_config_source,
     google_configured,
 )
 from materials.models import Material, Subject
@@ -60,10 +61,12 @@ def user_search(request):
 def health(request):
     """Deployment diagnostic: report which database the app is actually using.
 
-    Deliberately leaks no credentials — only the engine, host, and which env
+    Deliberately leaks no secrets — only the engine, host, and which env
     vars were detected. Useful for confirming a Vercel deploy picked up the
-    connected database.
+    connected database and the Google OAuth credentials.
     """
+    from django.urls import reverse
+
     db = settings.DATABASES["default"]
     storages = getattr(settings, "STORAGES", {})
     storage_backend = storages.get("default", {}).get(
@@ -72,7 +75,7 @@ def health(request):
     return JsonResponse(
         {
             "ok": True,
-            "build": "2026-12-06-vercel-upload-viewer-fixes",
+            "build": "2026-12-08-google-oauth-diagnostics",
             "database_engine": db.get("ENGINE"),
             "database_host": db.get("HOST", ""),
             "storage_backend": storage_backend,
@@ -86,6 +89,15 @@ def health(request):
                 os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV")
             ),
             "gemini_key_configured": bool(settings.GEMINI_API_KEY),
+            # Google sign-in readiness. No secret is ever returned, just
+            # booleans plus the exact redirect URI that must be authorised in
+            # Google Cloud Console.
+            "google_client_configured": google_configured(),
+            "google_config_source": google_config_source(),
+            "google_picker_configured": bool(get_picker_api_key()),
+            "google_redirect_uri": request.build_absolute_uri(
+                reverse("google-callback")
+            ),
         }
     )
 

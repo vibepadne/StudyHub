@@ -10,7 +10,11 @@
     own Drive under <code>StudyHub/My Documents</code> and <code>StudyHub/Shared</code>.
   </p>
   {% if configured %}
-    <p><span class="badge">Configured</span> Users can connect from Profile → Google Drive.</p>
+    <p><span class="badge">Configured</span> Users can connect from Profile → Google Drive.
+      {% if config_source == "database" %}<span class="muted">(active client: saved below in the database)</span>
+      {% elif config_source == "environment" %}<span class="muted">(active client: <code>GOOGLE_DRIVE_*</code> environment variables — saving here will override them)</span>
+      {% endif %}
+    </p>
   {% else %}
     <p><span class="badge">Not configured yet</span> Paste the credentials below (or set the
     <code>GOOGLE_DRIVE_*</code> env vars instead — DB values here take precedence).</p>

@@ -91,7 +91,10 @@ def _app_config():
     try:
         from .models import GoogleDriveAppConfig
 
-        return GoogleDriveAppConfig.objects.filter(pk=1).first()
+        # The setup page writes the singleton at pk=1, but a row created via
+        # the Django admin could have any pk. Always read the lowest one so
+        # both paths agree on which configuration is active.
+        return GoogleDriveAppConfig.objects.order_by("pk").first()
     except Exception:
         # Table not migrated yet (or DB unavailable during startup checks).
         return None
@@ -125,6 +128,19 @@ def google_configured():
     account with it and gets their own CloudAccount/folders.
     """
     return bool(get_oauth_client_id() and get_oauth_client_secret())
+
+
+def google_config_source():
+    """Where the active OAuth client comes from: ``database``, ``environment``
+    or ``none``. Used by the /health/ diagnostic (never reveals the secret)."""
+    config = _app_config()
+    if config is not None and (config.client_id or config.client_secret_encrypted):
+        return "database"
+    if getattr(settings, "GOOGLE_DRIVE_CLIENT_ID", "") or getattr(
+        settings, "GOOGLE_DRIVE_CLIENT_SECRET", ""
+    ):
+        return "environment"
+    return "none"
 
 
 # ── OAuth ─────────────────────────────────────────────────────────────────
