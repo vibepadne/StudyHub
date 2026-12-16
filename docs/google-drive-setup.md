@@ -172,6 +172,11 @@ Troubleshooting:
   Google resumable upload session created by the server (never stored on the
   app server). The old 4 MB server limit no longer applies - the user's Drive
   quota is the limit.
+- **Importing from Google Drive** copies the picked files into the topic's
+  `My Documents/<subject>/<topic>/` folder. Google Docs, Sheets, Slides and
+  Drawings are exported to PDF during import so they can be previewed in
+  StudyHub; other Google Workspace types (Forms, Sites) must be exported in
+  Drive first.
 - **Sharing a cloud document** copies it into the receiver's
   `StudyHub/Shared/<sender>/<collection>/` folder. Password-protected
   shares copy nothing until the receiver enters the password; unprotected

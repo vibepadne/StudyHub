@@ -2065,6 +2065,8 @@ class _FakeDriveClient:
         self.upload_size = 0
         self.upload_content_type = ""
         self.upload_chunks = []
+        self.uploads = []
+        self.exported = []
 
     def ensure_folder(self, name, parent_id=None):
         key = (parent_id, name)
@@ -2105,12 +2107,17 @@ class _FakeDriveClient:
         }
 
     def upload_bytes_to_folder(self, data, filename, folder_id, content_type=None):
+        self.uploads.append((filename, folder_id, content_type, len(data)))
         return {
             "id": "drv-uploaded",
             "name": filename,
             "mimeType": content_type or "text/plain",
             "size": str(len(data)),
         }
+
+    def export_file(self, file_id, mime_type="application/pdf"):
+        self.exported.append((file_id, mime_type))
+        return b"%PDF-1.4 exported"
 
     def upload_stream_to_folder(self, stream, size, filename, folder_id, content_type=None):
         data = stream.read() if hasattr(stream, "read") else b"".join(stream)
@@ -2136,11 +2143,12 @@ class _FakeDriveClient:
 
     def copy_file(self, file_id, dest_folder_id, name=None):
         self.copies.append((file_id, dest_folder_id, name))
+        source = self.metadata.get(file_id, {})
         return {
             "id": f"copy-{file_id}",
-            "name": name,
-            "mimeType": "text/plain",
-            "size": "4",
+            "name": name or source.get("name") or "file",
+            "mimeType": source.get("mimeType") or "text/plain",
+            "size": source.get("size") or "4",
         }
 
     def move_file(self, file_id, dest_folder_id):
@@ -2451,6 +2459,27 @@ class GoogleDriveTests(TestCase):
         self.assertEqual(headers["Content-Length"], "262144")
         self.assertEqual(headers["Content-Type"], "application/pdf")
 
+    def test_drive_export_file_requests_pdf_export(self):
+        from .google_drive import GoogleDriveClient
+
+        client = GoogleDriveClient(self.sender_account)
+        response = SimpleNamespace(
+            status_code=200, content=b"%PDF-1.4 exported", headers={}
+        )
+        with patch.object(
+            self.sender_account, "get_access_token", return_value="tok"
+        ), patch(
+            "materials.google_drive.requests.request", return_value=response
+        ) as request:
+            data = client.export_file("doc-1")
+        self.assertEqual(data, b"%PDF-1.4 exported")
+        method, url = request.call_args.args
+        self.assertEqual(method, "GET")
+        self.assertTrue(url.endswith("/files/doc-1/export"))
+        self.assertEqual(
+            request.call_args.kwargs["params"], {"mimeType": "application/pdf"}
+        )
+
     def test_upload_complete_creates_cloud_material(self):
         self.fake.metadata["drv-9"] = {
             "id": "drv-9",
@@ -2494,6 +2523,142 @@ class GoogleDriveTests(TestCase):
         self.assertEqual(response.status_code, 400, response.content[:300])
         self.assertFalse(Material.objects.filter(external_file_id="drv-outside").exists())
         self.assertEqual(self.fake.moves, [])
+
+    def test_google_import_copies_picked_file_for_same_account(self):
+        self.fake.metadata["picked-1"] = {
+            "id": "picked-1",
+            "name": "waves.pdf",
+            "mimeType": "application/pdf",
+            "size": "2048",
+            "parents": ["elsewhere"],
+        }
+        self._patch_drive_everywhere()
+        self.client.force_login(self.sender)
+        with patch("materials.views.ensure_topic_folder", return_value="folder1"):
+            response = self.client.post(
+                reverse("google-import"),
+                data=json_dumps(
+                    {"topic_id": self.topic.pk, "file_ids": ["picked-1"]}
+                ),
+                content_type="application/json",
+            )
+        self.assertEqual(response.status_code, 201, response.content[:300])
+        body = response.json()
+        self.assertEqual(body["errors"], [])
+        self.assertEqual(len(body["created"]), 1)
+        # Same-account import copies directly; no self-share permission dance.
+        self.assertEqual(self.fake.copies, [("picked-1", "folder1", "waves.pdf")])
+        self.assertEqual(self.fake.permissions, [])
+        material = Material.objects.get(external_file_id="copy-picked-1")
+        self.assertEqual(material.external_name, "waves.pdf")
+        self.assertEqual(material.external_mime_type, "application/pdf")
+        self.assertEqual(material.storage_provider, "google_drive")
+        self.assertEqual(material.topic, self.topic)
+        self.assertEqual(material.owner, self.sender)
+        self.assertEqual(material.title, "waves")
+
+    def test_google_import_exports_google_doc_to_pdf(self):
+        self.fake.metadata["doc-1"] = {
+            "id": "doc-1",
+            "name": "Chapter 1.2 Notes",
+            "mimeType": "application/vnd.google-apps.document",
+            "parents": ["elsewhere"],
+        }
+        self._patch_drive_everywhere()
+        self.client.force_login(self.sender)
+        with patch("materials.views.ensure_topic_folder", return_value="folder1"):
+            response = self.client.post(
+                reverse("google-import"),
+                data=json_dumps({"topic_id": self.topic.pk, "file_ids": ["doc-1"]}),
+                content_type="application/json",
+            )
+        self.assertEqual(response.status_code, 201, response.content[:300])
+        self.assertEqual(self.fake.exported, [("doc-1", "application/pdf")])
+        self.assertEqual(
+            self.fake.uploads,
+            [("Chapter 1.2 Notes.pdf", "folder1", "application/pdf", 17)],
+        )
+        material = Material.objects.get(external_file_id="drv-uploaded")
+        self.assertEqual(material.external_name, "Chapter 1.2 Notes.pdf")
+        self.assertEqual(material.file_type, "pdf")
+        self.assertEqual(material.title, "Chapter 1.2 Notes")
+        self.assertEqual(material.storage_provider, "google_drive")
+        self.assertFalse(material.file)
+
+    def test_google_import_resolves_shortcut_to_google_doc(self):
+        self.fake.metadata["shortcut-1"] = {
+            "id": "shortcut-1",
+            "name": "Shortcut to notes",
+            "mimeType": "application/vnd.google-apps.shortcut",
+            "shortcutDetails": {"targetId": "doc-1"},
+        }
+        self.fake.metadata["doc-1"] = {
+            "id": "doc-1",
+            "name": "Shared notes",
+            "mimeType": "application/vnd.google-apps.document",
+        }
+        self._patch_drive_everywhere()
+        self.client.force_login(self.sender)
+        with patch("materials.views.ensure_topic_folder", return_value="folder1"):
+            response = self.client.post(
+                reverse("google-import"),
+                data=json_dumps(
+                    {"topic_id": self.topic.pk, "file_ids": ["shortcut-1"]}
+                ),
+                content_type="application/json",
+            )
+        self.assertEqual(response.status_code, 201, response.content[:300])
+        self.assertEqual(self.fake.exported, [("doc-1", "application/pdf")])
+        material = Material.objects.get(external_file_id="drv-uploaded")
+        self.assertEqual(material.external_name, "Shared notes.pdf")
+
+    def test_google_import_reports_trashed_and_unsupported_native_files(self):
+        self.fake.metadata["form-1"] = {
+            "id": "form-1",
+            "name": "Quiz form",
+            "mimeType": "application/vnd.google-apps.form",
+        }
+        self.fake.metadata["trash-1"] = {
+            "id": "trash-1",
+            "name": "Old notes.pdf",
+            "mimeType": "application/pdf",
+            "size": "10",
+            "trashed": True,
+        }
+        self._patch_drive_everywhere()
+        self.client.force_login(self.sender)
+        with patch("materials.views.ensure_topic_folder", return_value="folder1"):
+            response = self.client.post(
+                reverse("google-import"),
+                data=json_dumps(
+                    {
+                        "topic_id": self.topic.pk,
+                        "file_ids": ["form-1", "trash-1"],
+                    }
+                ),
+                content_type="application/json",
+            )
+        self.assertEqual(response.status_code, 400, response.content[:300])
+        body = response.json()
+        self.assertEqual(body["created"], [])
+        joined = " | ".join(body["errors"])
+        self.assertIn("Google Forms", joined)
+        self.assertIn("trash", joined)
+        self.assertEqual(self.fake.copies, [])
+        self.assertEqual(self.fake.exported, [])
+
+    def test_google_import_rejects_other_users_topic(self):
+        self._patch_drive_everywhere()
+        self.client.force_login(self.receiver)
+        response = self.client.post(
+            reverse("google-import"),
+            data=json_dumps(
+                {"topic_id": self.topic.pk, "file_ids": ["picked-1"]}
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(self.fake.copies, [])
 
     def test_oauth_callback_without_session_state_is_rejected(self):
         user = User.objects.create_user("gstate", password="test12345")

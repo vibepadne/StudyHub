@@ -26,6 +26,8 @@ from rest_framework.response import Response
 from . import ai
 from .converter import convert_doc_to_pdf, convert_ppt_to_pdf
 from .google_drive import (
+    GOOGLE_EXPORT_FORMATS,
+    GOOGLE_NATIVE_KIND_NAMES,
     RESUMABLE_UPLOAD_CHUNK_BYTES,
     RESUMABLE_UPLOAD_CHUNK_UNIT,
     GoogleDriveError,
@@ -1152,22 +1154,64 @@ def google_import(request):
     client = drive_client_for(account)
     created, errors = [], []
     for file_id in file_ids[:20]:
+        title = str(data.get("title") or "") if len(file_ids) == 1 else ""
         try:
             meta = client.get_metadata(file_id)
+            if (
+                meta.get("mimeType") == "application/vnd.google-apps.shortcut"
+                and (meta.get("shortcutDetails") or {}).get("targetId")
+            ):
+                # Resolve Drive shortcuts to the file they point at.
+                file_id = meta["shortcutDetails"]["targetId"]
+                meta = client.get_metadata(file_id)
             mime = meta.get("mimeType", "")
-            if mime.startswith("application/vnd.google-apps."):
+            name = meta.get("name") or file_id
+            if meta.get("trashed"):
                 errors.append(
-                    f"“{meta.get('name', file_id)}” is a Google Docs file — "
-                    "export it as .docx/.pdf first."
+                    f'"{name}" is in your Google Drive trash. Restore it or '
+                    "pick another file."
                 )
                 continue
-            _validate_cloud_filename(meta.get("name", ""), size=meta.get("size") or 1)
+            if mime in GOOGLE_EXPORT_FORMATS:
+                # Google Docs/Sheets/Slides/Drawings have no binary bytes to
+                # copy; export them to PDF and store that in the topic folder.
+                export_mime, extension = GOOGLE_EXPORT_FORMATS[mime]
+                base_name = (str(name).strip() or "document")[:240].strip() or "document"
+                export_name = (
+                    base_name
+                    if base_name.lower().endswith(extension)
+                    else f"{base_name}{extension}"
+                )
+                _validate_cloud_filename(export_name)
+                exported = client.export_file(file_id, export_mime)
+                if not exported:
+                    raise GoogleDriveError(
+                        f"Google Drive exported an empty PDF for \"{name}\"."
+                    )
+                copied = client.upload_bytes_to_folder(
+                    exported, export_name, folder_id, content_type=export_mime
+                )
+                material = _create_cloud_material(
+                    topic, request.user, account, copied, title=title
+                )
+                created.append(MaterialSerializer(material).data)
+                continue
+            if mime.startswith("application/vnd.google-apps."):
+                kind = GOOGLE_NATIVE_KIND_NAMES.get(
+                    mime, "Google Workspace"
+                )
+                errors.append(
+                    f"\"{name}\" is a {kind} file, which can't be imported "
+                    "directly. Export it as PDF or DOCX in Drive, then import "
+                    "that file."
+                )
+                continue
+            _validate_cloud_filename(name, size=meta.get("size") or 1)
             copied = copy_cloud_file(
-                account, file_id, account, folder_id, meta.get("name")
+                account, file_id, account, folder_id, name
             )
             material = _create_cloud_material(
-                topic, request.user, account, copied,
-                title=str(data.get("title") or "") if len(file_ids) == 1 else "",
+                topic, request.user, account, copied, title=title
             )
             created.append(MaterialSerializer(material).data)
         except GoogleDriveError as exc:

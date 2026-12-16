@@ -84,7 +84,7 @@ def health(request):
     return JsonResponse(
         {
             "ok": True,
-            "build": "2026-12-16-chunked-drive-upload",
+            "build": "2026-12-16-drive-import-fix",
             "google_token_encryption_available": token_encryption_available,
             "database_engine": db.get("ENGINE"),
             "database_host": db.get("HOST", ""),

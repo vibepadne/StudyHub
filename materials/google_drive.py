@@ -53,6 +53,25 @@ STUDYHUB_ROOT_NAME = "StudyHub"
 MAIN_FOLDER_NAME = "My Documents"
 SHARED_FOLDER_NAME = "Shared"
 
+# Google Workspace "native" files have no binary content to copy/download;
+# they must be exported to a regular format. PDF is viewable in StudyHub
+# without a server-side Office converter.
+GOOGLE_EXPORT_FORMATS = {
+    "application/vnd.google-apps.document": ("application/pdf", ".pdf"),
+    "application/vnd.google-apps.spreadsheet": ("application/pdf", ".pdf"),
+    "application/vnd.google-apps.presentation": ("application/pdf", ".pdf"),
+    "application/vnd.google-apps.drawing": ("application/pdf", ".pdf"),
+}
+GOOGLE_NATIVE_KIND_NAMES = {
+    "application/vnd.google-apps.document": "Google Docs",
+    "application/vnd.google-apps.spreadsheet": "Google Sheets",
+    "application/vnd.google-apps.presentation": "Google Slides",
+    "application/vnd.google-apps.drawing": "Google Drawing",
+    "application/vnd.google-apps.form": "Google Forms",
+    "application/vnd.google-apps.site": "Google Sites",
+    "application/vnd.google-apps.jam": "Google Jamboard",
+}
+
 
 class GoogleDriveError(Exception):
     """User-safe Drive failure (message is shown to the user)."""
@@ -403,7 +422,11 @@ class GoogleDriveClient:
 
     # -- metadata / folders -------------------------------------------------
 
-    def get_metadata(self, file_id, fields="id,name,mimeType,size,parents,trashed,modifiedTime"):
+    def get_metadata(
+        self,
+        file_id,
+        fields="id,name,mimeType,size,parents,trashed,modifiedTime,shortcutDetails",
+    ):
         return self._json(
             "GET",
             f"{DRIVE_API}/files/{file_id}",
@@ -646,6 +669,16 @@ class GoogleDriveClient:
             return response.json() or {}
         except ValueError:
             return {}
+
+    def export_file(self, file_id, mime_type="application/pdf"):
+        """Export a Google Docs/Sheets/Slides/Drawing file as bytes."""
+        response = self._call(
+            "GET",
+            f"{DRIVE_API}/files/{file_id}/export",
+            params={"mimeType": mime_type},
+            timeout=120,
+        )
+        return response.content
 
     # -- copy / move / share -------------------------------------------------
 

@@ -95,35 +95,52 @@ def remaining_transfers(user):
 def copy_cloud_file(source_account, source_file_id, dest_account, dest_folder_id, name):
     """Copy one Drive file between accounts; returns the new file resource.
 
-    Tries the native path first: the source owner grants the destination
-    user temporary reader access, the destination copies the file into their
-    own folder, and the temporary permission is removed. Falls back to a
-    streamed relay (sender download → resumable upload) when Drive refuses.
+    Within one account the user's own token can copy the picked file directly
+    (the common "Import from Google Drive" case). Across accounts the source
+    owner grants the destination user temporary reader access, the
+    destination copies the file into their own folder, and the temporary
+    permission is removed. Falls back to a streamed relay (sender download
+    -> resumable upload) when Drive refuses.
     """
     receiver_email = dest_account.provider_email
     permission_id = ""
     source_client = drive_client_for(source_account)
     dest_client = drive_client_for(dest_account)
     copied = None
-    try:
-        if receiver_email:
-            permission_id = source_client.create_reader_permission(
-                source_file_id, receiver_email
-            )
-        copied = dest_client.copy_file(source_file_id, dest_folder_id, name=name)
-    except Exception as exc:
-        logger.info("Native Drive copy failed (%s); relaying instead", exc)
-        copied = None
-    finally:
-        if permission_id:
+    if source_account.pk == dest_account.pk:
+        # Same Drive/user: no permission dance is needed (and sharing a file
+        # with its own owner can be rejected by Drive).
+        try:
+            copied = dest_client.copy_file(source_file_id, dest_folder_id, name=name)
+        except Exception as exc:
+            logger.info("Direct Drive copy failed (%s); relaying instead", exc)
+            copied = None
+    else:
+        try:
+            if receiver_email:
+                try:
+                    permission_id = source_client.create_reader_permission(
+                        source_file_id, receiver_email
+                    )
+                except Exception as exc:
+                    # The file may already be accessible to the receiver;
+                    # still attempt the copy before falling back.
+                    logger.info("Could not grant temporary Drive access (%s)", exc)
             try:
-                source_client.delete_permission(source_file_id, permission_id)
-            except Exception:
-                logger.warning(
-                    "Could not remove temporary Drive permission %s",
-                    permission_id,
-                    exc_info=True,
-                )
+                copied = dest_client.copy_file(source_file_id, dest_folder_id, name=name)
+            except Exception as exc:
+                logger.info("Native Drive copy failed (%s); relaying instead", exc)
+                copied = None
+        finally:
+            if permission_id:
+                try:
+                    source_client.delete_permission(source_file_id, permission_id)
+                except Exception:
+                    logger.warning(
+                        "Could not remove temporary Drive permission %s",
+                        permission_id,
+                        exc_info=True,
+                    )
     if copied and copied.get("id"):
         return copied
     # Relay fallback: stream sender → receiver without storing anything.
