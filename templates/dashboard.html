@@ -147,6 +147,7 @@
 <script>
   window.CSRF_TOKEN = "{{ csrf_token }}";
   window.MAX_UPLOAD_BYTES = Number("{{ max_upload_bytes|default:'4000000' }}") || 4000000;
+  window.DRIVE_UPLOAD_CHUNK_BYTES = Number("{{ drive_upload_chunk_bytes|default:'3145728' }}") || 3145728;
   window.GOOGLE_DRIVE_CONNECTED = {{ google_drive_connected|yesno:"true,false" }};
   window.GOOGLE_CLIENT_ID = "{{ google_client_id|escapejs }}";
   window.GOOGLE_PICKER_API_KEY = "{{ google_picker_api_key|escapejs }}";
@@ -155,5 +156,5 @@
 </script>
 <script src="https://apis.google.com/js/api.js"></script>
 <script src="https://accounts.google.com/gsi/client"></script>
-<script src="{% static 'js/dashboard.js' %}?v=34"></script>
+<script src="{% static 'js/dashboard.js' %}?v=35"></script>
 {% endblock %}

@@ -167,9 +167,11 @@ Troubleshooting:
   their StudyHub account on first use — and connects that Google account's
   Drive at the same time (refresh token stored, `StudyHub/` folders
   created). Password accounts can connect Drive later from their profile.
-- **Uploads** go browser → Google Drive directly (resumable upload sessions
-  created by the server), so the old 4 MB server limit no longer applies —
-  the user's Drive quota is the limit.
+- **Uploads** small files go straight to Google Drive through the server's
+  upload relay; larger files are sliced into chunks that StudyHub relays to a
+  Google resumable upload session created by the server (never stored on the
+  app server). The old 4 MB server limit no longer applies - the user's Drive
+  quota is the limit.
 - **Sharing a cloud document** copies it into the receiver's
   `StudyHub/Shared/<sender>/<collection>/` folder. Password-protected
   shares copy nothing until the receiver enters the password; unprotected

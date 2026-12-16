@@ -8,8 +8,10 @@ Documents live in each user's own Drive account under a ``StudyHub/`` tree::
 
 StudyHub's database stores only references (Drive file IDs) plus the small
 extracted-text index — never the document bytes. Uploads from the browser go
-directly to Google via resumable-upload sessions created here, so large
-files never pass through (or are capped by) the app server.
+to Google via resumable-upload sessions created here. Files larger than the
+deployment's request limit are sent to StudyHub in chunks and relayed chunk
+by chunk to Google, so they bypass the server size cap without browser CORS
+issues and are still stored only in the user's Drive.
 
 OAuth uses the ``drive.file`` scope: the app can only see files/folders it
 created or the user picked with the Picker, which keeps both the permission
@@ -41,6 +43,11 @@ REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 FOLDER_MIME = "application/vnd.google-apps.folder"
 SCOPES = "openid email profile https://www.googleapis.com/auth/drive.file"
 ACCESS_TOKEN_CACHE_SECONDS = 3000  # Google access tokens last ~1 hour.
+# Google resumable uploads require every non-final chunk to be a multiple of
+# 256 KiB. 3 MiB stays below Vercel's ~4.5 MB request-body cap (including
+# HTTP overhead) while reducing the number of chunk requests.
+RESUMABLE_UPLOAD_CHUNK_UNIT = 256 * 1024
+RESUMABLE_UPLOAD_CHUNK_BYTES = 3 * 1024 * 1024
 
 STUDYHUB_ROOT_NAME = "StudyHub"
 MAIN_FOLDER_NAME = "My Documents"
@@ -477,6 +484,80 @@ class GoogleDriveClient:
         if not session_uri:
             raise GoogleDriveError("Google Drive didn't start the upload. Try again.")
         return session_uri
+
+    def upload_chunk(self, session_uri, data, offset, total_size, content_type=None):
+        """Relay one byte range to an existing Google resumable upload.
+
+        Returns ``{"done": bool, "metadata": dict, "next_offset": int}``.
+        Errors are raised as user-facing ``GoogleDriveError`` exceptions.
+        """
+        length = len(data)
+        end = int(offset) + length - 1
+        headers = {
+            "Content-Type": content_type or "application/octet-stream",
+            "Content-Length": str(length),
+            "Content-Range": f"bytes {int(offset)}-{end}/{int(total_size)}",
+        }
+        try:
+            response = requests.put(session_uri, data=data, headers=headers, timeout=120)
+        except requests.RequestException as exc:
+            # The connection may have dropped after Google accepted the chunk.
+            # Query the session so the caller learns the true committed offset
+            # instead of blindly re-sending (or losing) bytes.
+            try:
+                return self.upload_status(session_uri, total_size)
+            except GoogleDriveError:
+                raise GoogleDriveError(
+                    "Couldn't reach Google Drive while uploading. Please try again."
+                ) from exc
+        result = self._upload_session_result(response, total_size)
+        if not result["done"] and result["next_offset"] >= int(total_size):
+            return self.upload_status(session_uri, total_size)
+        return result
+
+    def upload_status(self, session_uri, total_size):
+        """Ask Google how many bytes an upload session has committed."""
+        try:
+            response = requests.put(
+                session_uri,
+                headers={
+                    "Content-Range": f"bytes */{int(total_size)}",
+                    "Content-Length": "0",
+                },
+                timeout=60,
+            )
+        except requests.RequestException as exc:
+            raise GoogleDriveError(
+                "Couldn't reach Google Drive. Please try again in a moment."
+            ) from exc
+        return self._upload_session_result(response, total_size)
+
+    def _upload_session_result(self, response, total_size):
+        if response.status_code in (200, 201):
+            try:
+                metadata = response.json() or {}
+            except ValueError:
+                metadata = {}
+            return {
+                "done": True,
+                "metadata": metadata,
+                "next_offset": int(total_size),
+            }
+        if response.status_code == 308:
+            match = re.match(
+                r"bytes=0-(\d+)$", (response.headers.get("Range") or "").strip()
+            )
+            next_offset = int(match.group(1)) + 1 if match else 0
+            return {
+                "done": False,
+                "metadata": {},
+                "next_offset": min(next_offset, int(total_size)),
+            }
+        if response.status_code >= 400:
+            raise GoogleDriveError(_google_error_message(response))
+        raise GoogleDriveError(
+            f"Google Drive upload failed (HTTP {response.status_code}). Please try again."
+        )
 
     def upload_bytes_to_folder(self, data, filename, folder_id, content_type=None):
         """Upload in-memory bytes to a folder; returns the file resource."""

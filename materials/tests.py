@@ -10,7 +10,15 @@ from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
 from . import ai
-from .models import CloudAccount, GoogleDriveAppConfig, Material, SharedAccess, Subject, Topic
+from .models import (
+    CloudAccount,
+    DriveUploadSession,
+    GoogleDriveAppConfig,
+    Material,
+    SharedAccess,
+    Subject,
+    Topic,
+)
 from .views import _collection_key, _group_anchor
 
 TEMP_MEDIA = tempfile.mkdtemp()
@@ -2053,13 +2061,35 @@ class _FakeDriveClient:
         self.moves = []
         self.deleted_files = []
         self.metadata = {}
+        self.upload_metadata = {}
+        self.upload_size = 0
+        self.upload_content_type = ""
+        self.upload_chunks = []
 
     def ensure_folder(self, name, parent_id=None):
         key = (parent_id, name)
         return self.folders.setdefault(key, f"folder:{parent_id}/{name}")
 
     def create_resumable_upload(self, metadata, size, content_type=None):
-        return "https://upload.example/session"
+        self.upload_metadata = dict(metadata)
+        self.upload_size = int(size)
+        self.upload_content_type = content_type or ""
+        return "https://www.googleapis.com/upload/drive/v3/files?upload_id=fake"
+
+    def upload_chunk(self, session_uri, data, offset, total_size, content_type=None):
+        self.upload_chunks.append((session_uri, offset, bytes(data)))
+        next_offset = offset + len(data)
+        if next_offset < total_size:
+            return {"done": False, "metadata": {}, "next_offset": next_offset}
+        meta = {
+            "id": "drv-chunked",
+            "name": self.upload_metadata.get("name", "upload.txt"),
+            "mimeType": content_type or self.upload_content_type or "application/octet-stream",
+            "size": str(total_size),
+            "parents": list(self.upload_metadata.get("parents") or []),
+        }
+        self.metadata[meta["id"]] = meta
+        return {"done": True, "metadata": meta, "next_offset": total_size}
 
     def get_metadata(self, file_id, fields=None):
         if file_id in self.metadata:
@@ -2210,6 +2240,216 @@ class GoogleDriveTests(TestCase):
         )
         self.assertEqual(response.status_code, 400, response.content[:300])
         self.assertIn(b"Connect Google Drive", response.content)
+
+    def test_upload_chunked_start_requires_connection(self):
+        lonely = User.objects.create_user("gchunkstart", password="test12345")
+        subject = Subject.objects.create(owner=lonely, name="S", class_level="G1")
+        topic = Topic.objects.create(subject=subject, name="T")
+        self.client.force_login(lonely)
+        response = self.client.post(
+            reverse("google-upload-chunked-start"),
+            data=json_dumps(
+                {"topic_id": topic.pk, "filename": "a.txt", "size": 10}
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Connect Google Drive", response.content.decode())
+        self.assertFalse(DriveUploadSession.objects.exists())
+
+    def test_chunked_upload_relays_chunks_and_registers_material(self):
+        self._patch_drive_everywhere()
+        chunk_unit = 256 * 1024
+        total = 2 * chunk_unit + 100
+        with patch("materials.views.ensure_topic_folder", return_value="folder1"):
+            self.client.force_login(self.sender)
+            start = self.client.post(
+                reverse("google-upload-chunked-start"),
+                data=json_dumps(
+                    {
+                        "topic_id": self.topic.pk,
+                        "filename": "big-lecture.pdf",
+                        "size": total,
+                        "mime_type": "application/pdf",
+                    }
+                ),
+                content_type="application/json",
+            )
+            self.assertEqual(start.status_code, 200, start.content[:300])
+            start_data = start.json()
+            session_id = start_data["session_id"]
+            self.assertEqual(start_data["next_offset"], 0)
+            self.assertGreater(start_data["chunk_size"], chunk_unit)
+
+            session = DriveUploadSession.objects.get(pk=session_id)
+            self.assertEqual(session.user, self.sender)
+            self.assertEqual(session.topic, self.topic)
+            self.assertEqual(session.size, total)
+            self.assertEqual(session.next_offset, 0)
+            self.assertNotIn("upload_id=fake", session.upload_uri_encrypted)
+            self.assertIn(
+                "upload_id=fake", session.get_upload_uri()
+            )
+
+            chunks = [
+                (0, b"a" * chunk_unit),
+                (chunk_unit, b"b" * chunk_unit),
+                (2 * chunk_unit, b"c" * 100),
+            ]
+            expected_offsets = []
+            for offset, data in chunks:
+                response = self.client.post(
+                    reverse("google-upload-chunk", args=[session_id])
+                    + f"?offset={offset}",
+                    data=data,
+                    content_type="application/octet-stream",
+                )
+                self.assertEqual(response.status_code, 200, response.content[:300])
+                body = response.json()
+                expected_offsets.append(offset)
+                self.assertEqual(body["next_offset"], offset + len(data))
+                if offset + len(data) == total:
+                    self.assertTrue(body["done"])
+                    self.assertEqual(body["file_id"], "drv-chunked")
+
+            self.assertEqual(
+                [item[1] for item in self.fake.upload_chunks], expected_offsets
+            )
+            self.assertEqual(
+                [len(item[2]) for item in self.fake.upload_chunks],
+                [chunk_unit, chunk_unit, 100],
+            )
+            session.refresh_from_db()
+            self.assertEqual(session.next_offset, total)
+            self.assertEqual(session.file_id, "drv-chunked")
+            self.assertIsNotNone(session.completed_at)
+
+            complete = self.client.post(
+                reverse("google-upload-complete"),
+                data=json_dumps(
+                    {
+                        "topic_id": self.topic.pk,
+                        "file_id": "drv-chunked",
+                        "title": "Big lecture",
+                    }
+                ),
+                content_type="application/json",
+            )
+        self.assertEqual(complete.status_code, 201, complete.content[:300])
+        material = Material.objects.get(external_file_id="drv-chunked")
+        self.assertEqual(material.title, "Big lecture")
+        self.assertEqual(material.storage_provider, "google_drive")
+        self.assertEqual(material.external_size, total)
+        self.assertFalse(material.file)
+
+    def test_chunked_upload_is_owner_scoped_and_recovers_offset(self):
+        self._patch_drive_everywhere()
+        with patch("materials.views.ensure_topic_folder", return_value="folder1"):
+            self.client.force_login(self.sender)
+            start = self.client.post(
+                reverse("google-upload-chunked-start"),
+                data=json_dumps(
+                    {
+                        "topic_id": self.topic.pk,
+                        "filename": "notes.pdf",
+                        "size": 600000,
+                    }
+                ),
+                content_type="application/json",
+            )
+        session_id = start.json()["session_id"]
+
+        self.client.force_login(self.receiver)
+        response = self.client.post(
+            reverse("google-upload-chunk", args=[session_id]) + "?offset=0",
+            data=b"x" * 10,
+            content_type="application/octet-stream",
+        )
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(self.fake.upload_chunks, [])
+
+        # A stale client offset is corrected to the server's committed offset
+        # without forwarding misaligned bytes.
+        self.client.force_login(self.sender)
+        response = self.client.post(
+            reverse("google-upload-chunk", args=[session_id]) + "?offset=999",
+            data=b"x" * 10,
+            content_type="application/octet-stream",
+        )
+        self.assertEqual(response.status_code, 200, response.content[:300])
+        self.assertFalse(response.json()["done"])
+        self.assertEqual(response.json()["next_offset"], 0)
+        self.assertEqual(self.fake.upload_chunks, [])
+
+        # A non-final chunk that isn't 256 KiB aligned is rejected.
+        response = self.client.post(
+            reverse("google-upload-chunk", args=[session_id]) + "?offset=0",
+            data=b"x" * 100,
+            content_type="application/octet-stream",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("256 KiB", response.json()["error"])
+        self.assertEqual(self.fake.upload_chunks, [])
+
+    def test_chunked_upload_surfaces_drive_error(self):
+        from .google_drive import GoogleDriveError
+
+        self._patch_drive_everywhere()
+        with patch("materials.views.ensure_topic_folder", return_value="folder1"):
+            self.client.force_login(self.sender)
+            start = self.client.post(
+                reverse("google-upload-chunked-start"),
+                data=json_dumps(
+                    {
+                        "topic_id": self.topic.pk,
+                        "filename": "notes.pdf",
+                        "size": 10,
+                    }
+                ),
+                content_type="application/json",
+            )
+        session_id = start.json()["session_id"]
+        with patch.object(
+            self.fake,
+            "upload_chunk",
+            side_effect=GoogleDriveError(
+                "Your Google Drive storage is full. Free up space and try again."
+            ),
+        ):
+            response = self.client.post(
+                reverse("google-upload-chunk", args=[session_id]) + "?offset=0",
+                data=b"0123456789",
+                content_type="application/octet-stream",
+            )
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("storage is full", response.json()["error"])
+        session = DriveUploadSession.objects.get(pk=session_id)
+        self.assertEqual(session.next_offset, 0)
+        self.assertEqual(session.file_id, "")
+
+    def test_drive_upload_chunk_sends_byte_range_and_parses_resume(self):
+        from .google_drive import GoogleDriveClient
+
+        client = GoogleDriveClient(self.sender_account)
+        resume = SimpleNamespace(
+            status_code=308, headers={"Range": "bytes=0-262143"}
+        )
+        with patch(
+            "materials.google_drive.requests.put", return_value=resume
+        ) as put:
+            result = client.upload_chunk(
+                "https://www.googleapis.com/upload/drive/v3/files?upload_id=x",
+                b"x" * 262144,
+                0,
+                524288,
+                "application/pdf",
+            )
+        self.assertFalse(result["done"])
+        self.assertEqual(result["next_offset"], 262144)
+        headers = put.call_args.kwargs["headers"]
+        self.assertEqual(headers["Content-Range"], "bytes 0-262143/524288")
+        self.assertEqual(headers["Content-Length"], "262144")
+        self.assertEqual(headers["Content-Type"], "application/pdf")
 
     def test_upload_complete_creates_cloud_material(self):
         self.fake.metadata["drv-9"] = {

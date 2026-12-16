@@ -163,6 +163,53 @@ class CloudAccount(models.Model):
         return get_access_token_for_account(self, force_refresh=force_refresh)
 
 
+class DriveUploadSession(models.Model):
+    """An in-progress chunked upload into a user's Google Drive.
+
+    Only the resumable session URI and byte offset are stored here; file
+    bytes pass through a request in memory and are never saved by StudyHub.
+    The session URI is a credential, so it is encrypted at rest like refresh
+    tokens.
+    """
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="drive_upload_sessions",
+    )
+    topic = models.ForeignKey(
+        Topic, on_delete=models.CASCADE, related_name="drive_upload_sessions"
+    )
+    cloud_account = models.ForeignKey(
+        CloudAccount, on_delete=models.CASCADE, related_name="upload_sessions"
+    )
+    filename = models.CharField(max_length=255)
+    mime_type = models.CharField(max_length=150, blank=True, default="")
+    size = models.PositiveBigIntegerField()
+    folder_id = models.CharField(max_length=128)
+    upload_uri_encrypted = models.TextField()
+    next_offset = models.PositiveBigIntegerField(default=0)
+    file_id = models.CharField(max_length=128, blank=True, default="")
+    completed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.filename} ({self.next_offset}/{self.size})"
+
+    def set_upload_uri(self, raw_uri):
+        from .google_drive import encrypt_text
+
+        self.upload_uri_encrypted = encrypt_text(raw_uri) if raw_uri else ""
+
+    def get_upload_uri(self):
+        from .google_drive import decrypt_text
+
+        return decrypt_text(self.upload_uri_encrypted)
+
+
 STORAGE_PROVIDER_CHOICES = [
     ("local", "Local (legacy, pre-migration)"),
     ("google_drive", "Google Drive"),

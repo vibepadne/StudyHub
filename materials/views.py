@@ -9,6 +9,7 @@ from django.contrib import messages
 from django.contrib.auth import login as auth_login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
+from django.core.exceptions import RequestDataTooBig
 from django.db.models import Count, Prefetch, Q
 from django.conf import settings as dj_settings
 from django.http import FileResponse, Http404, JsonResponse, StreamingHttpResponse
@@ -25,6 +26,8 @@ from rest_framework.response import Response
 from . import ai
 from .converter import convert_doc_to_pdf, convert_ppt_to_pdf
 from .google_drive import (
+    RESUMABLE_UPLOAD_CHUNK_BYTES,
+    RESUMABLE_UPLOAD_CHUNK_UNIT,
     GoogleDriveError,
     build_authorize_url,
     drive_client_for,
@@ -41,6 +44,7 @@ from .models import (
     EXTENSION_MAP,
     FILE_TYPE_CHOICES,
     CloudAccount,
+    DriveUploadSession,
     GoogleDriveAppConfig,
     Material,
     MaterialTextIndex,
@@ -294,8 +298,8 @@ class MaterialViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         # Cloud-only storage: an API file upload is *relayed* straight into
         # the user's Google Drive topic folder and never stored locally.
-        # (The dashboard prefers the direct-to-Google resumable upload so
-        # large files bypass this server entirely.)
+        # (The dashboard uploads small files this way and slices larger files
+        # into server-relayed chunks below Vercel's request-body cap.)
         from rest_framework.exceptions import ValidationError
 
         topic = serializer.validated_data["topic"]
@@ -792,7 +796,7 @@ def google_migrate(request):
 @login_required
 @require_POST
 def google_upload_session(request):
-    """Start a direct-to-Google resumable upload into a topic folder."""
+    """Legacy endpoint: start a direct-to-Google resumable upload session."""
     data = _json_body(request)
     raw_topic = data.get("topic_id") or data.get("topic")
     if not str(raw_topic or "").isdigit():
@@ -831,6 +835,226 @@ def google_upload_session(request):
         logger.warning("Could not start Drive upload for topic %s: %s", topic.pk, exc)
         return JsonResponse({"error": str(exc)}, status=502)
     return JsonResponse({"upload_url": session_uri, "folder_id": folder_id})
+
+
+@login_required
+@require_POST
+def google_upload_chunked_start(request):
+    """Start a chunked upload that the server relays to Google Drive."""
+    data = _json_body(request)
+    raw_topic = data.get("topic_id") or data.get("topic")
+    if not str(raw_topic or "").isdigit():
+        return JsonResponse({"error": "Choose a topic first."}, status=400)
+    topic = get_object_or_404(
+        Topic.objects.select_related("subject"),
+        pk=int(raw_topic),
+        subject__owner=request.user,
+    )
+    account = _cloud_account_for(request.user)
+    if account is None:
+        return JsonResponse(
+            {"error": "Connect Google Drive first (Profile → Google Drive)."},
+            status=400,
+        )
+    filename = os.path.basename(
+        str(data.get("filename") or "").replace("\\", "/").strip()
+    )
+    try:
+        size = int(data.get("size") or 0)
+    except (TypeError, ValueError):
+        size = 0
+    try:
+        _validate_cloud_filename(filename, size=size)
+    except ValueError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+    try:
+        folder_id = ensure_topic_folder(topic)
+    except GoogleDriveError as exc:
+        logger.warning("Could not prepare Drive folder for topic %s: %s", topic.pk, exc)
+        return JsonResponse({"error": str(exc)}, status=502)
+    mime_type = (
+        str(data.get("mime_type") or "").strip()
+        or mimetypes.guess_type(filename)[0]
+        or "application/octet-stream"
+    )
+    try:
+        session_uri = drive_client_for(account).create_resumable_upload(
+            {"name": filename, "parents": [folder_id]},
+            size=size,
+            content_type=mime_type,
+        )
+    except GoogleDriveError as exc:
+        logger.warning("Could not start Drive upload for topic %s: %s", topic.pk, exc)
+        return JsonResponse({"error": str(exc)}, status=502)
+    session = DriveUploadSession(
+        user=request.user,
+        topic=topic,
+        cloud_account=account,
+        filename=filename,
+        mime_type=mime_type,
+        size=size,
+        folder_id=folder_id,
+    )
+    session.set_upload_uri(session_uri)
+    session.save()
+    return JsonResponse(
+        {
+            "session_id": session.pk,
+            "next_offset": 0,
+            "chunk_size": RESUMABLE_UPLOAD_CHUNK_BYTES,
+            "size": size,
+        }
+    )
+
+
+@login_required
+@require_POST
+def google_upload_chunk(request, session_id):
+    """Relay one browser-supplied byte range to Google's resumable session."""
+    session = get_object_or_404(
+        DriveUploadSession.objects.select_related("cloud_account"),
+        pk=session_id,
+        user=request.user,
+    )
+    if session.file_id:
+        return JsonResponse(
+            {
+                "done": True,
+                "file_id": session.file_id,
+                "next_offset": session.size,
+            }
+        )
+    if session.completed_at:
+        return JsonResponse(
+            {"error": "This upload has already finished."}, status=409
+        )
+    try:
+        offset = int(request.GET.get("offset") or 0)
+    except (TypeError, ValueError):
+        offset = -1
+    if offset < 0:
+        return JsonResponse({"error": "Invalid upload offset."}, status=400)
+    if offset != session.next_offset:
+        # A previous response may have been lost, or another tab advanced the
+        # session. Tell the client where Google actually is instead of
+        # forwarding a misaligned chunk.
+        return JsonResponse(
+            {
+                "done": False,
+                "file_id": "",
+                "next_offset": session.next_offset,
+                "size": session.size,
+            }
+        )
+    raw_length = request.META.get("CONTENT_LENGTH")
+    try:
+        content_length = int(raw_length) if raw_length not in (None, "") else None
+    except (TypeError, ValueError):
+        content_length = None
+    if content_length is not None and content_length <= 0:
+        return JsonResponse({"error": "The upload chunk is empty."}, status=400)
+    if content_length is not None and content_length > RESUMABLE_UPLOAD_CHUNK_BYTES:
+        return JsonResponse(
+            {
+                "error": "The upload chunk is too large. Start the upload again "
+                "from the dashboard."
+            },
+            status=413,
+        )
+    try:
+        chunk = request.body
+    except RequestDataTooBig:
+        return JsonResponse(
+            {
+                "error": "The upload chunk is too large. Start the upload again "
+                "from the dashboard."
+            },
+            status=413,
+        )
+    if not chunk:
+        return JsonResponse({"error": "The upload chunk is empty."}, status=400)
+    if len(chunk) > RESUMABLE_UPLOAD_CHUNK_BYTES:
+        return JsonResponse(
+            {
+                "error": "The upload chunk is too large. Start the upload again "
+                "from the dashboard."
+            },
+            status=413,
+        )
+    if content_length is not None and len(chunk) != content_length:
+        return JsonResponse({"error": "The upload chunk was incomplete."}, status=400)
+    final_offset = offset + len(chunk)
+    if final_offset > session.size:
+        return JsonResponse(
+            {"error": "The upload is longer than the declared file size."},
+            status=400,
+        )
+    if (
+        final_offset < session.size
+        and len(chunk) % RESUMABLE_UPLOAD_CHUNK_UNIT != 0
+    ):
+        return JsonResponse(
+            {"error": "Upload chunk must be a multiple of 256 KiB."}, status=400
+        )
+    upload_uri = session.get_upload_uri()
+    if not upload_uri:
+        return JsonResponse(
+            {"error": "This upload session expired. Start the upload again."},
+            status=400,
+        )
+    try:
+        result = drive_client_for(session.cloud_account).upload_chunk(
+            upload_uri,
+            chunk,
+            offset,
+            session.size,
+            session.mime_type,
+        )
+    except GoogleDriveError as exc:
+        logger.warning(
+            "Could not relay Drive upload chunk for topic %s: %s",
+            session.topic_id,
+            exc,
+        )
+        return JsonResponse({"error": str(exc)}, status=502)
+    try:
+        next_offset = int(result.get("next_offset") or 0)
+    except (TypeError, ValueError):
+        next_offset = session.next_offset
+    # Google's committed offset only moves forward; ignore a malformed/missing
+    # Range header rather than rewinding the session to byte zero.
+    next_offset = max(session.next_offset, min(next_offset, session.size))
+    update_fields = ["next_offset"]
+    if result.get("done"):
+        metadata = result.get("metadata") or {}
+        file_id = str(metadata.get("id") or "")
+        if not file_id:
+            return JsonResponse(
+                {"error": "Google Drive didn't confirm the uploaded file."},
+                status=502,
+            )
+        session.file_id = file_id
+        session.next_offset = session.size
+        session.completed_at = timezone.now()
+        update_fields.extend(["file_id", "next_offset", "completed_at"])
+        session.save(update_fields=update_fields)
+        return JsonResponse(
+            {
+                "done": True,
+                "file_id": file_id,
+                "next_offset": session.size,
+            }
+        )
+    session.next_offset = next_offset
+    session.save(update_fields=update_fields)
+    return JsonResponse(
+        {
+            "done": False,
+            "file_id": "",
+            "next_offset": session.next_offset,
+            "size": session.size,
+        }
+    )
 
 
 @login_required

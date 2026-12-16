@@ -5,6 +5,9 @@ const CSRF = window.CSRF_TOKEN;
 // are refused here with a readable message instead of a cryptic edge 413.
 const MAX_UPLOAD_BYTES = Number(window.MAX_UPLOAD_BYTES || 0) || 50 * 1024 * 1024;
 const MAX_UPLOAD_MB = Math.max(1, Math.round(MAX_UPLOAD_BYTES / (1024 * 1024)));
+// Large files are sliced into chunks below Vercel's request-body cap and
+// relayed to Google Drive by the server (no browser-to-Google CORS needed).
+const DRIVE_UPLOAD_CHUNK_BYTES = Number(window.DRIVE_UPLOAD_CHUNK_BYTES || 0) || 3 * 1024 * 1024;
 
 const state = {
   subjects: [],
@@ -785,54 +788,90 @@ function materialListItem(m, topicId, topicCard) {
   return li;
 }
 
-// PUT a file straight to a Google resumable-upload session URL (created by
-// the server with the user's Drive token — the token itself never reaches
-// the browser). Resolves with the Drive file resource on completion.
-function putFileToUploadSession(file, uploadUrl, badge) {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("PUT", uploadUrl);
-    xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
-    if (file.size > 0) {
-      // Single-chunk resumable upload: Google expects the byte range.
-      xhr.setRequestHeader("Content-Range", `bytes 0-${file.size - 1}/${file.size}`);
+async function sendUploadChunk(sessionId, blob, offset) {
+  const res = await fetch(`/cloud/google/upload-chunk/${sessionId}/?offset=${offset}`, {
+    method: "POST",
+    headers: { ...opts_headers(), "Content-Type": "application/octet-stream" },
+    credentials: "same-origin",
+    body: blob,
+  });
+  if (!res.ok) {
+    let detail = "";
+    try {
+      detail = flattenApiError(await res.json());
+    } catch (e) {}
+    if (res.status === 413) {
+      detail = detail || "The upload chunk was too large. Reload and try again.";
+    } else if (res.status === 504 || res.status === 502) {
+      if (!detail) detail = "The server took too long to respond. Please try again.";
     }
-    if (badge && xhr.upload) {
-      xhr.upload.onprogress = (event) => {
-        if (event.lengthComputable && event.total) {
-          badge.textContent = `Uploading ${Math.round((event.loaded / event.total) * 100)}%…`;
-        }
-      };
-    }
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          resolve(JSON.parse(xhr.responseText || "{}"));
-        } catch (err) {
-          resolve({});
-        }
-      } else {
-        let detail = "";
-        try {
-          const parsed = JSON.parse(xhr.responseText || "{}");
-          const err = parsed.error;
-          detail = typeof err === "string" ? err : (err && err.message) || "";
-        } catch (e) {
-          detail = (xhr.responseText || "").trim().slice(0, 240);
-        }
-        reject(new Error(`Google Drive upload failed (${xhr.status})${detail ? `: ${detail}` : ""}.`));
+    throw new Error(detail || `Upload chunk failed (${res.status}).`);
+  }
+  return res.json();
+}
+
+async function uploadFileViaChunks(file, topicId, title, badge) {
+  const start = await api("/cloud/google/upload-chunked/start/", {
+    method: "POST",
+    headers: { ...opts_headers(), "Content-Type": "application/json" },
+    body: JSON.stringify({
+      topic_id: topicId,
+      filename: file.name,
+      size: file.size,
+      mime_type: file.type || "",
+    }),
+  });
+  const sessionId = start.session_id;
+  const chunkSize = Number(start.chunk_size || DRIVE_UPLOAD_CHUNK_BYTES);
+  let offset = Number(start.next_offset || 0);
+  let fileId = "";
+  let stalled = 0;
+  while (offset < file.size) {
+    const end = Math.min(offset + chunkSize, file.size);
+    const blob = file.slice(offset, end);
+    let result = null;
+    let attempt = 0;
+    while (result === null) {
+      try {
+        result = await sendUploadChunk(sessionId, blob, offset);
+      } catch (err) {
+        attempt += 1;
+        if (attempt >= 3) throw err;
+        await new Promise((resolve) => setTimeout(resolve, 700 * attempt));
       }
-    };
-    xhr.onerror = () => reject(new Error("Google Drive upload failed — the browser couldn't reach Google (check your connection or content blockers) and try again."));
-    xhr.send(file);
+    }
+    if (result.done) {
+      fileId = result.file_id || "";
+      offset = file.size;
+      break;
+    }
+    const nextOffset = Number(result.next_offset ?? offset + blob.size);
+    if (nextOffset === offset) {
+      stalled += 1;
+      if (stalled >= 3) {
+        throw new Error("Google Drive didn't accept the upload chunk. Please try again.");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 700 * stalled));
+      continue;
+    }
+    stalled = 0;
+    offset = Math.min(nextOffset, file.size);
+    if (badge) {
+      badge.textContent = `Uploading ${Math.round((offset / file.size) * 100)}%…`;
+    }
+  }
+  if (!fileId) throw new Error("Google Drive didn't confirm the upload.");
+  return api("/cloud/google/upload-complete/", {
+    method: "POST",
+    headers: { ...opts_headers(), "Content-Type": "application/json" },
+    body: JSON.stringify({ topic_id: topicId, file_id: fileId, title: title || "" }),
   });
 }
 
 async function uploadFileViaServer(file, topicId, title) {
-  // Server-side relay for files within the app's request limit. This avoids
-  // browser-to-Google CORS/preflight issues and gives the same actionable
-  // Drive errors as the rest of the API. Larger files still go straight to
-  // Google through the resumable session so they bypass Vercel's body cap.
+  // Server-side relay for files within the deployment's request-body limit.
+  // Larger files use uploadFileViaChunks above so every request stays below
+  // Vercel's cap while the browser never talks directly to Google.
   const form = new FormData();
   form.append("topic", String(topicId));
   form.append("title", title || "");
@@ -844,23 +883,7 @@ async function uploadFileToDrive(file, topicId, title, badge) {
   if (file.size <= MAX_UPLOAD_BYTES) {
     return uploadFileViaServer(file, topicId, title);
   }
-  const session = await api("/cloud/google/upload-session/", {
-    method: "POST",
-    headers: { ...opts_headers(), "Content-Type": "application/json" },
-    body: JSON.stringify({
-      topic_id: topicId,
-      filename: file.name,
-      size: file.size,
-      mime_type: file.type || "",
-    }),
-  });
-  const meta = await putFileToUploadSession(file, session.upload_url, badge);
-  if (!meta || !meta.id) throw new Error("Google Drive didn't confirm the upload.");
-  return api("/cloud/google/upload-complete/", {
-    method: "POST",
-    headers: { ...opts_headers(), "Content-Type": "application/json" },
-    body: JSON.stringify({ topic_id: topicId, file_id: meta.id, title: title || "" }),
-  });
+  return uploadFileViaChunks(file, topicId, title, badge);
 }
 
 function loadPickerApi() {
@@ -1023,8 +1046,9 @@ async function uploadMaterial(e, topicId) {
       if (!window.GOOGLE_DRIVE_CONNECTED) {
         throw new Error("Connect Google Drive first (Profile → Google Drive) — your documents are stored in your Drive.");
       }
-      // Direct-to-Google resumable upload: bytes go browser → Drive, so
-      // there is no server size cap — your Drive quota is the only limit.
+      // Uploads are relayed in bounded chunks to Google Drive, so files
+      // larger than the deployment's request cap still work while documents
+      // live only in the user's Drive.
       const created = await uploadFileToDrive(
         file,
         topicId,

@@ -13,6 +13,7 @@ from django.shortcuts import redirect, render
 from django.views.decorators.http import require_GET, require_POST
 
 from materials.google_drive import (
+    RESUMABLE_UPLOAD_CHUNK_BYTES,
     get_oauth_client_id,
     get_picker_api_key,
     get_picker_app_id,
@@ -83,7 +84,7 @@ def health(request):
     return JsonResponse(
         {
             "ok": True,
-            "build": "2026-12-16-upload-fallback",
+            "build": "2026-12-16-chunked-drive-upload",
             "google_token_encryption_available": token_encryption_available,
             "database_engine": db.get("ENGINE"),
             "database_host": db.get("HOST", ""),
@@ -144,6 +145,7 @@ def dashboard(request, subject_id=None):
             # Lets dashboard.js reject oversize files before uploading
             # (on Vercel the 4.5 MB platform limit would otherwise 413).
             "max_upload_bytes": getattr(settings, "MAX_UPLOAD_BYTES", 50 * 1024 * 1024),
+            "drive_upload_chunk_bytes": RESUMABLE_UPLOAD_CHUNK_BYTES,
             "google_drive_connected": hasattr(request.user, "cloud_account"),
             "google_drive_configured": google_configured(),
             "google_client_id": get_oauth_client_id(),
