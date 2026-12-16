@@ -685,6 +685,24 @@ def _google_error_message(response):
     if status == 404:
         return "That file is no longer in Google Drive (it may have been deleted or moved)."
     if status == 403:
+        lowered = detail.lower()
+        if "has not been used in project" in lowered or "accessnotconfigured" in lowered:
+            return (
+                "Google Drive API isn't enabled for this Google Cloud project. "
+                "Enable it in Google Cloud Console → APIs & Services → Library."
+            )
+        if "insufficient" in lowered or "scope" in lowered:
+            return (
+                "Google Drive access wasn't granted. Disconnect and reconnect "
+                "Google Drive, and approve the Drive permission on the consent screen."
+            )
+        if "storagequota" in lowered or "quota" in lowered:
+            return (
+                "Your Google Drive storage is full (or the upload quota was "
+                "reached). Free up space in Drive or try again later."
+            )
+        if detail:
+            return f"Google Drive refused access: {detail}"
         return (
             "Google Drive refused access to that file. It may have been "
             "unshared, or the connection needs to be renewed."

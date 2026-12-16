@@ -828,6 +828,7 @@ def google_upload_session(request):
             or mimetypes.guess_type(filename)[0],
         )
     except GoogleDriveError as exc:
+        logger.warning("Could not start Drive upload for topic %s: %s", topic.pk, exc)
         return JsonResponse({"error": str(exc)}, status=502)
     return JsonResponse({"upload_url": session_uri, "folder_id": folder_id})
 
@@ -887,6 +888,7 @@ def google_upload_complete(request):
                 {"error": "That file is already in your library."}, status=400
             )
     except GoogleDriveError as exc:
+        logger.warning("Could not complete Drive upload for topic %s: %s", topic.pk, exc)
         return JsonResponse({"error": str(exc)}, status=502)
     except ValueError as exc:
         return JsonResponse({"error": str(exc)}, status=400)

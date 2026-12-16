@@ -83,7 +83,7 @@ def health(request):
     return JsonResponse(
         {
             "ok": True,
-            "build": "2026-12-16-cryptography-dependency",
+            "build": "2026-12-16-upload-fallback",
             "google_token_encryption_available": token_encryption_available,
             "database_engine": db.get("ENGINE"),
             "database_host": db.get("HOST", ""),

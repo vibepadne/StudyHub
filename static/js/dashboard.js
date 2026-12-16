@@ -165,7 +165,7 @@ async function api(url, options = {}) {
     // translate the statuses users actually hit into actionable text.
     if (res.status === 413) {
       detail = `File too large for the server (max ${MAX_UPLOAD_MB} MB${detail ? ` — ${detail}` : ""}). Compress it or split it into smaller files.`;
-    } else if (res.status === 504 || res.status === 502) {
+    } else if ((res.status === 504 || res.status === 502) && !detail) {
       detail = `The server took too long to respond. Your file may already have uploaded — check the topic list, or try again with a smaller file.`;
     } else if (res.status === 429) {
       detail = "Too many requests — wait a moment and try again.";
@@ -812,15 +812,38 @@ function putFileToUploadSession(file, uploadUrl, badge) {
           resolve({});
         }
       } else {
-        reject(new Error(`Google Drive upload failed (${xhr.status}).`));
+        let detail = "";
+        try {
+          const parsed = JSON.parse(xhr.responseText || "{}");
+          const err = parsed.error;
+          detail = typeof err === "string" ? err : (err && err.message) || "";
+        } catch (e) {
+          detail = (xhr.responseText || "").trim().slice(0, 240);
+        }
+        reject(new Error(`Google Drive upload failed (${xhr.status})${detail ? `: ${detail}` : ""}.`));
       }
     };
-    xhr.onerror = () => reject(new Error("Google Drive upload failed — check your connection and try again."));
+    xhr.onerror = () => reject(new Error("Google Drive upload failed — the browser couldn't reach Google (check your connection or content blockers) and try again."));
     xhr.send(file);
   });
 }
 
+async function uploadFileViaServer(file, topicId, title) {
+  // Server-side relay for files within the app's request limit. This avoids
+  // browser-to-Google CORS/preflight issues and gives the same actionable
+  // Drive errors as the rest of the API. Larger files still go straight to
+  // Google through the resumable session so they bypass Vercel's body cap.
+  const form = new FormData();
+  form.append("topic", String(topicId));
+  form.append("title", title || "");
+  form.append("file", file, file.name);
+  return api(`${API}/materials/`, { method: "POST", body: form });
+}
+
 async function uploadFileToDrive(file, topicId, title, badge) {
+  if (file.size <= MAX_UPLOAD_BYTES) {
+    return uploadFileViaServer(file, topicId, title);
+  }
   const session = await api("/cloud/google/upload-session/", {
     method: "POST",
     headers: { ...opts_headers(), "Content-Type": "application/json" },
