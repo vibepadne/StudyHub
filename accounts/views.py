@@ -73,10 +73,18 @@ def health(request):
     storage_backend = storages.get("default", {}).get(
         "BACKEND", "django.core.files.storage.FileSystemStorage"
     )
+    try:
+        from cryptography.fernet import Fernet  # noqa: F401
+
+        token_encryption_available = True
+    except Exception:
+        token_encryption_available = False
+
     return JsonResponse(
         {
             "ok": True,
-            "build": "2026-12-16-google-picker-app-id",
+            "build": "2026-12-16-cryptography-dependency",
+            "google_token_encryption_available": token_encryption_available,
             "database_engine": db.get("ENGINE"),
             "database_host": db.get("HOST", ""),
             "storage_backend": storage_backend,
