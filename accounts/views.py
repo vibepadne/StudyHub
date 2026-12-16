@@ -15,6 +15,7 @@ from django.views.decorators.http import require_GET, require_POST
 from materials.google_drive import (
     get_oauth_client_id,
     get_picker_api_key,
+    get_picker_app_id,
     google_config_source,
     google_configured,
 )
@@ -75,7 +76,7 @@ def health(request):
     return JsonResponse(
         {
             "ok": True,
-            "build": "2026-12-08-google-oauth-diagnostics",
+            "build": "2026-12-16-google-picker-app-id",
             "database_engine": db.get("ENGINE"),
             "database_host": db.get("HOST", ""),
             "storage_backend": storage_backend,
@@ -95,6 +96,7 @@ def health(request):
             "google_client_configured": google_configured(),
             "google_config_source": google_config_source(),
             "google_picker_configured": bool(get_picker_api_key()),
+            "google_picker_app_id_configured": bool(get_picker_app_id()),
             "google_redirect_uri": request.build_absolute_uri(
                 reverse("google-callback")
             ),
@@ -138,6 +140,7 @@ def dashboard(request, subject_id=None):
             "google_drive_configured": google_configured(),
             "google_client_id": get_oauth_client_id(),
             "google_picker_api_key": get_picker_api_key(),
+            "google_picker_app_id": get_picker_app_id(),
         },
     )
 

@@ -18,12 +18,17 @@ class MaterialSerializer(serializers.ModelSerializer):
             "id", "topic", "topic_name", "subject_id", "subject_name",
             "title", "file", "file_type", "icon", "uploaded_at",
             "storage_provider", "external_name", "external_size",
+            "drive_web_view_link",
         ]
         read_only_fields = [
             "id", "uploaded_at", "file_type",
             "storage_provider", "external_name", "external_size",
+            "drive_web_view_link",
         ]
-        extra_kwargs = {"title": {"required": False}}
+        # The API ``file`` is an upload *input* only: perform_create relays
+        # the bytes straight into the user's Drive and creates a cloud
+        # Material, so the field is never persisted (or exposed) locally.
+        extra_kwargs = {"title": {"required": False}, "file": {"write_only": True}}
 
     def validate_file(self, value):
         # Reject here with a readable message instead of letting the file

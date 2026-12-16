@@ -860,7 +860,7 @@ async function importMaterialFromDrive(e, topicId, topicCard) {
     showInstantToast("Connect Google Drive first (Profile → Google Drive).", "error");
     return;
   }
-  if (!window.GOOGLE_CLIENT_ID || !window.GOOGLE_PICKER_API_KEY) {
+  if (!window.GOOGLE_CLIENT_ID || !window.GOOGLE_PICKER_API_KEY || !window.GOOGLE_PICKER_APP_ID) {
     showInstantToast("Google Drive import isn't configured on this server yet.", "error");
     return;
   }
@@ -890,6 +890,9 @@ async function importMaterialFromDrive(e, topicId, topicCard) {
       const picker = new window.google.picker.PickerBuilder()
         .setOAuthToken(tokenResponse.access_token)
         .setDeveloperKey(window.GOOGLE_PICKER_API_KEY)
+        // Required for the drive.file scope: identifies the Cloud project
+        // so files picked here become accessible to this app.
+        .setAppId(window.GOOGLE_PICKER_APP_ID)
         .addView(window.google.picker.ViewId.DOCS)
         .setCallback(async (data) => {
           if (!data || data.action !== window.google.picker.Action.PICKED) {

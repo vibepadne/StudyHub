@@ -9,9 +9,7 @@ from django.contrib import messages
 from django.contrib.auth import login as auth_login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
-from django.core.files.base import File
 from django.db.models import Count, Prefetch, Q
-from django.core.files.storage import default_storage
 from django.conf import settings as dj_settings
 from django.http import FileResponse, Http404, JsonResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -393,6 +391,24 @@ def _safe_next_url(value, default):
     return default
 
 
+def _referer_path(request):
+    """Same-origin path+query from the Referer header, else empty string."""
+    from urllib.parse import urlsplit
+
+    referer = request.headers.get("Referer", "")
+    if not referer:
+        return ""
+    parts = urlsplit(referer)
+    if parts.netloc and parts.netloc != request.get_host():
+        return ""
+    path = parts.path or ""
+    if parts.query:
+        path = f"{path}?{parts.query}"
+    if not path.startswith("/") or path.startswith("//"):
+        return ""
+    return path
+
+
 def _link_google_account(user, tokens, userinfo):
     """Store Google tokens on the user's CloudAccount (creating it if needed).
 
@@ -529,6 +545,7 @@ def google_setup(request):
         if secret:
             config.set_client_secret(secret)
         config.picker_api_key = str(request.POST.get("picker_api_key") or "").strip()
+        config.picker_app_id = str(request.POST.get("picker_app_id") or "").strip()
         config.save()
         # Cached access tokens were minted under the old client — drop them.
         for account in CloudAccount.objects.all():
@@ -632,7 +649,11 @@ def google_callback(request):
     flow = oauth.get("flow") or ("login" if url_name == "google-login-callback" else "connect")
     fallback = "login" if flow == "login" else "profile"
     expected_state = oauth.get("state")
-    if expected_state and request.GET.get("state") != expected_state:
+    # CSRF defence (Google OAuth spec): the state returned by Google must
+    # match the random value bound to this browser session when the flow
+    # started. A missing session state is a failure too — never proceed
+    # without it, or any site could initiate a callback as this user.
+    if not expected_state or request.GET.get("state") != expected_state:
         messages.error(request, "Google sign-in failed. Please try again.")
         return redirect(fallback)
     code = request.GET.get("code") or ""
@@ -845,9 +866,26 @@ def google_upload_complete(request):
                 status=400,
             )
         _validate_cloud_filename(meta.get("name", ""), size=meta.get("size") or 1)
+        if meta.get("trashed"):
+            return JsonResponse(
+                {"error": "That file is in your Drive trash. Restore it or upload it again."},
+                status=400,
+            )
+        # The resumable session created this file inside the topic folder.
+        # Anything else — a file from elsewhere in Drive, or one already
+        # registered as another document — is rejected instead of being
+        # moved/adopted: the client may only register the file this app
+        # just uploaded for it, never an arbitrary Drive file ID.
         if folder_id not in (meta.get("parents") or []):
-            client.move_file(file_id, folder_id)
-            meta = client.get_metadata(file_id)
+            return JsonResponse(
+                {"error": "That file isn't in this topic's Drive folder. "
+                          "Upload it from here instead."},
+                status=400,
+            )
+        if Material.objects.filter(external_file_id=file_id).exists():
+            return JsonResponse(
+                {"error": "That file is already in your library."}, status=400
+            )
     except GoogleDriveError as exc:
         return JsonResponse({"error": str(exc)}, status=502)
     except ValueError as exc:
@@ -914,6 +952,98 @@ def google_import(request):
         {"created": created, "errors": errors},
         status=201 if created else 400,
     )
+
+
+@login_required
+@require_POST
+def material_drive_share(request, material_id):
+    """Share one of my Drive-stored documents natively in Google Drive.
+
+    ``anyone`` grants an anyone-with-the-link permission (tracked on the
+    Material so it can be revoked and its webViewLink shown); otherwise a
+    single Google account (``email``) gets ``role`` access. The file itself
+    never leaves the owner's Drive — Google enforces the permission.
+    """
+    material = get_object_or_404(
+        Material.objects.select_related("cloud_account", "owner"),
+        pk=material_id,
+        owner=request.user,
+    )
+    back = _safe_next_url(
+        request.POST.get("next") or _referer_path(request),
+        reverse("subject-viewer", args=[material.topic.subject_id]),
+    )
+    if not material.is_cloud:
+        messages.error(request, "Only documents stored in Google Drive can be shared this way. Connect Drive and migrate this document first.")
+        return redirect(back)
+    account = material.cloud_account or _cloud_account_for(request.user)
+    if account is None:
+        messages.error(request, "Connect Google Drive first (Profile → Google Drive).")
+        return redirect(back)
+    role = request.POST.get("role") or "reader"
+    if role not in ("reader", "writer"):
+        role = "reader"
+    anyone = request.POST.get("anyone") in ("1", "true", "on")
+    email = (request.POST.get("email") or "").strip()
+    client = drive_client_for(account)
+    try:
+        if anyone:
+            if material.drive_permission_id:
+                messages.info(request, "This document already has an anyone-with-the-link Drive share.")
+                return redirect(back)
+            perm = client.create_permission(
+                material.external_file_id, perm_type="anyone", role=role
+            )
+            meta = client.get_metadata(
+                material.external_file_id, fields="id,webViewLink"
+            )
+            material.drive_permission_id = perm.get("id", "")
+            material.drive_web_view_link = meta.get("webViewLink", "")
+            material.save(update_fields=["drive_permission_id", "drive_web_view_link"])
+            messages.success(
+                request,
+                f"Anyone with the link can now open this document in Google Drive ({role}): {material.drive_web_view_link}",
+            )
+        else:
+            if "@" not in email:
+                messages.error(request, "Enter an email address, or tick “anyone with the link”.")
+                return redirect(back)
+            client.create_permission(
+                material.external_file_id, perm_type="user", role=role, email=email
+            )
+            messages.success(request, f"Shared in Google Drive with {email} as {role}.")
+    except GoogleDriveError as exc:
+        messages.error(request, str(exc))
+    return redirect(back)
+
+
+@login_required
+@require_POST
+def material_drive_share_revoke(request, material_id):
+    """Remove the tracked anyone-with-the-link Drive permission."""
+    material = get_object_or_404(
+        Material.objects.select_related("cloud_account", "owner"),
+        pk=material_id,
+        owner=request.user,
+    )
+    back = _safe_next_url(
+        request.POST.get("next") or _referer_path(request),
+        reverse("subject-viewer", args=[material.topic.subject_id]),
+    )
+    account = material.cloud_account or _cloud_account_for(request.user)
+    if account is not None and material.drive_permission_id and material.external_file_id:
+        try:
+            drive_client_for(account).delete_permission(
+                material.external_file_id, material.drive_permission_id
+            )
+        except GoogleDriveError as exc:
+            messages.error(request, str(exc))
+            return redirect(back)
+    material.drive_permission_id = ""
+    material.drive_web_view_link = ""
+    material.save(update_fields=["drive_permission_id", "drive_web_view_link"])
+    messages.success(request, "Anyone-with-the-link Drive sharing turned off for this document.")
+    return redirect(back)
 
 
 @login_required
@@ -1837,22 +1967,62 @@ def shared_combined(request):
 COMBINE_DEFAULT_TOPIC_NAME = "Shared material"
 
 
-def _copy_material(material, dest_topic, user):
+def _save_legacy_material_to_drive(material, dest_topic, user):
+    """Copy a legacy local document into the receiver's Google Drive.
+
+    Shared documents are never stored on this server: even for a
+    pre-migration local source, the bytes are relayed straight into the
+    receiver's Drive topic folder and only the Drive reference is kept.
+    """
+    account = _cloud_account_for(user)
+    if account is None:
+        raise GoogleDriveError(
+            "Connect Google Drive first (Profile → Google Drive) to save "
+            "documents into your library."
+        )
+    folder_id = ensure_topic_folder(dest_topic)
+    client = drive_client_for(account)
+    if not material.file:
+        raise GoogleDriveError("That document's file is no longer available.")
+    with material.file.open("rb") as handle:
+        meta = client.upload_stream_to_folder(
+            handle,
+            material.file.size,
+            os.path.basename(material.file.name),
+            folder_id,
+            content_type=mimetypes.guess_type(material.file.name)[0],
+        )
+    converted_id = converted_name = ""
+    if material.converted_pdf:
+        with material.converted_pdf.open("rb") as handle:
+            converted_meta = client.upload_stream_to_folder(
+                handle,
+                material.converted_pdf.size,
+                os.path.basename(material.converted_pdf.name),
+                folder_id,
+                content_type="application/pdf",
+            )
+        converted_id = converted_meta.get("id", "")
+        converted_name = converted_meta.get("name", "")
     clone = Material(
         topic=dest_topic,
         owner=user,
         title=material.title,
         file_type=material.file_type,
+        storage_provider="google_drive",
+        external_file_id=meta.get("id", ""),
+        external_name=meta.get("name") or os.path.basename(material.file.name),
+        external_mime_type=meta.get("mimeType", ""),
+        external_size=(
+            int(meta["size"]) if str(meta.get("size") or "").isdigit()
+            else material.file.size
+        ),
+        cloud_account=account,
+        converted_external_file_id=converted_id,
+        converted_external_name=converted_name,
     )
-    if material.file:
-        with material.file.open("rb") as src:
-            clone.file.save(os.path.basename(material.file.name), File(src), save=False)
-    if material.converted_pdf:
-        with material.converted_pdf.open("rb") as src:
-            clone.converted_pdf.save(
-                os.path.basename(material.converted_pdf.name), File(src), save=False
-            )
     clone.save()
+    return clone
 
 
 def _save_cloud_material_to_main(material, dest_topic, user):
@@ -1995,7 +2165,11 @@ def shared_combine(request):
             if material.is_cloud:
                 exists = bool(material.external_file_id)
             else:
-                exists = bool(material.file and material.file.name) and default_storage.exists(material.file.name)
+                exists = bool(
+                    material.file
+                    and material.file.name
+                    and material.file.storage.exists(material.file.name)
+                )
         except Exception:
             exists = False
         if exists:
@@ -2070,7 +2244,7 @@ def shared_combine(request):
             if material.is_cloud:
                 _save_cloud_material_to_main(material, dest_topic, request.user)
             else:
-                _copy_material(material, dest_topic, request.user)
+                _save_legacy_material_to_drive(material, dest_topic, request.user)
             copied += 1
         except Exception:
             logger.exception("Failed to copy shared material %s while combining", material.pk)

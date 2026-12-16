@@ -4,8 +4,6 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from django.core.files.base import ContentFile
-
 logger = logging.getLogger(__name__)
 
 WD_FORMAT_PDF = 17
@@ -27,32 +25,33 @@ def _materialize(material, directory):
 
 
 def _store_converted(material, pdf_path):
-    """Store a converted PDF: back into the owner's Drive folder for cloud
-    materials, or through the configured storage backend for legacy ones."""
+    """Store a converted PDF back into the owner's Drive folder.
+
+    Documents live in the owner's Google Drive, so a converted PDF is
+    uploaded there too — never written to this server's storage. Legacy
+    local materials are skipped (connect Drive and migrate them first).
+    """
+    if not material.is_cloud:
+        return None
     with open(pdf_path, "rb") as handle:
         data = handle.read()
-    if material.is_cloud:
-        from .google_drive import drive_client_for, ensure_topic_folder
-        from .material_files import cloud_account_for
+    from .google_drive import drive_client_for, ensure_topic_folder
+    from .material_files import cloud_account_for
 
-        stem = Path(material.source_name).stem or "converted"
+    stem = Path(material.source_name).stem or "converted"
 
-        account = cloud_account_for(material)
-        client = drive_client_for(account)
-        folder_id = ensure_topic_folder(material.topic)
-        meta = client.upload_bytes_to_folder(
-            data, f"{stem}.pdf", folder_id, content_type="application/pdf"
-        )
-        material.converted_external_file_id = meta.get("id", "")
-        material.converted_external_name = meta.get("name", f"{stem}.pdf")
-        material.save(
-            update_fields=["converted_external_file_id", "converted_external_name"]
-        )
-        return material.converted_external_file_id
-    name = f"converted/{uuid.uuid4().hex}.pdf"
-    material.converted_pdf.save(name, ContentFile(data), save=False)
-    material.save(update_fields=["converted_pdf"])
-    return material.converted_pdf
+    account = cloud_account_for(material)
+    client = drive_client_for(account)
+    folder_id = ensure_topic_folder(material.topic)
+    meta = client.upload_bytes_to_folder(
+        data, f"{stem}.pdf", folder_id, content_type="application/pdf"
+    )
+    material.converted_external_file_id = meta.get("id", "")
+    material.converted_external_name = meta.get("name", f"{stem}.pdf")
+    material.save(
+        update_fields=["converted_external_file_id", "converted_external_name"]
+    )
+    return material.converted_external_file_id
 
 
 def convert_doc_to_pdf(material):

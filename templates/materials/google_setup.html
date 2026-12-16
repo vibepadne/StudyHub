@@ -20,12 +20,16 @@
     <code>GOOGLE_DRIVE_*</code> env vars instead — DB values here take precedence).</p>
   {% endif %}
   <ol class="muted">
-    <li>In Google Cloud Console: create/select a project, enable the <strong>Google Drive API</strong> and <strong>Google Picker API</strong>.</li>
-    <li>OAuth consent screen: set it up (External), then click <strong>Publish app</strong> so <em>every</em> Google user can connect — not just test users.</li>
-    <li>Create a <strong>Web application</strong> OAuth client with this authorized redirect URI
-    (used for both Connect Google Drive and Login with Google):</li>
+    <li>In Google Cloud Console: create/select a project and enable the <strong>Google Drive API</strong> and <strong>Google Picker API</strong> under <em>APIs &amp; Services → Library</em>.</li>
+    <li>Open <strong>Google Auth Platform → Get started</strong>:
+      <strong>Branding</strong> (app name, support email, production authorized domain);
+      <strong>Audience</strong> → <strong>External</strong> (add test users while Testing — their tokens expire after 7 days — or click <strong>Publish app</strong> for all users);
+      <strong>Data Access</strong> → add scopes <code>openid</code>, <code>email</code>, <code>profile</code>, <code>https://www.googleapis.com/auth/drive.file</code>.</li>
+    <li>In <strong>Google Auth Platform → Clients → Create client → Web application</strong>, add this authorized redirect URI
+    (used for both Connect Google Drive and Login with Google) and your app's JavaScript origin (for example <code>http://localhost:8000</code>):</li>
   </ol>
   <p><code>{{ redirect_uri }}</code></p>
+  <p class="muted">Create a <strong>Picker API key</strong> under <em>APIs &amp; Services → Credentials</em> and restrict its website referrers to your app origin <em>and</em> <code>https://docs.google.com/*</code> (the Picker runs in a docs.google.com iframe). Enter your Cloud <strong>project number</strong> (IAM &amp; Admin → Settings) as the Picker App ID — Google requires it for the <code>drive.file</code> scope. The client secret is shown only once at creation; copy it now.</p>
   <form method="post" class="profile-form">
     {% csrf_token %}
     <label>OAuth client ID
@@ -37,6 +41,9 @@
     </label>
     <label>Picker API key
       <input type="text" name="picker_api_key" value="{{ config.picker_api_key }}" autocomplete="off">
+    </label>
+    <label>Picker App ID (Cloud project number)
+      <input type="text" name="picker_app_id" value="{{ config.picker_app_id }}" autocomplete="off" placeholder="e.g. 123456789012">
     </label>
     <button type="submit" class="btn btn-primary">Save Google configuration</button>
   </form>

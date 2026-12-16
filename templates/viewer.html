@@ -56,6 +56,34 @@
                 <button type="button" class="btn btn-ghost btn-sm" data-fullscreen>Fullscreen</button>
               {% endif %}
               <a href="{{ material.download_url }}" download class="btn btn-ghost btn-sm">Download</a>
+              {% if material.is_cloud and material.owner_id == user.id %}
+              <details class="drive-share">
+                <summary class="btn btn-ghost btn-sm">Share in Drive</summary>
+                {% if material.drive_web_view_link %}
+                  <p class="small">Anyone with the link can open this file:
+                    <a href="{{ material.drive_web_view_link }}" target="_blank" rel="noopener">{{ material.drive_web_view_link }}</a></p>
+                  <form method="post" action="{% url 'material-drive-share-revoke' material.id %}">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-ghost btn-sm">Turn off link sharing</button>
+                  </form>
+                {% else %}
+                  <form method="post" action="{% url 'material-drive-share' material.id %}" class="drive-share-form">
+                    {% csrf_token %}
+                    <label class="small">Email (Google account)
+                      <input type="email" name="email" placeholder="someone@example.com">
+                    </label>
+                    <label class="small">Access
+                      <select name="role">
+                        <option value="reader">Reader</option>
+                        <option value="writer">Writer</option>
+                      </select>
+                    </label>
+                    <label class="small"><input type="checkbox" name="anyone" value="1"> Anyone with the link</label>
+                    <button type="submit" class="btn btn-primary btn-sm">Share</button>
+                  </form>
+                {% endif %}
+              </details>
+              {% endif %}
             </div>
           </header>
           {% if material.file_type == "pdf" %}

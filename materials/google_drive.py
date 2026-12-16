@@ -121,6 +121,18 @@ def get_picker_api_key():
     return getattr(settings, "GOOGLE_PICKER_API_KEY", "")
 
 
+def get_picker_app_id():
+    """Cloud project number passed to the Picker as its App ID.
+
+    Google requires ``PickerBuilder.setAppId`` for the ``drive.file`` scope,
+    so the Picker needs the project number (not the OAuth client ID).
+    """
+    config = _app_config()
+    if config is not None and config.picker_app_id:
+        return config.picker_app_id
+    return getattr(settings, "GOOGLE_PICKER_APP_ID", "")
+
+
 def google_configured():
     """True when an app-level OAuth client is available (DB config or env).
 
@@ -171,8 +183,9 @@ def _google_token_error(response):
     description = str(payload.get("error_description") or "")
     if code == "redirect_uri_mismatch":
         return (
-            "Google rejected the redirect URI. In Google Cloud Console → "
-            "Credentials → your OAuth web client, add the exact URI ending in "
+            "Google rejected the redirect URI. In Google Auth Platform → "
+            "Clients (formerly APIs & Services → Credentials), open your web "
+            "client and add the exact URI ending in "
             "/integrations/google/callback/ that matches the address you use in "
             "the browser (scheme, host and port must match exactly, e.g. "
             "http://localhost:8000 vs http://127.0.0.1:8000), then try again."
@@ -185,8 +198,9 @@ def _google_token_error(response):
     if code == "access_denied":
         return (
             "Google denied access. If you didn't cancel, this Google account "
-            "may not be allowed to use the app yet — the admin needs to publish "
-            "the OAuth consent screen (or add you as a test user)."
+            "may not be allowed to use the app yet — in Google Auth Platform → "
+            "Audience, add the account as a Test user (or Publish app so every "
+            "user can connect)."
         )
     if code == "invalid_grant":
         return (
@@ -576,16 +590,33 @@ class GoogleDriveClient:
             "PATCH", f"{DRIVE_API}/files/{file_id}", params=params, json={}
         )
 
-    def create_reader_permission(self, file_id, email):
-        data = self._json(
+    def create_permission(self, file_id, perm_type="anyone", role="reader", email=None):
+        """Grant a Drive permission on a file; returns the permission resource.
+
+        ``perm_type`` is ``anyone`` (anyone with the link) or ``user`` (one
+        Google account, identified by ``email``). ``role`` is ``reader`` or
+        ``writer``. This is the Drive-native share: the file stays in the
+        owner's Drive and access is controlled by Google, not by a copy.
+        """
+        if perm_type not in ("anyone", "user", "domain", "group"):
+            raise GoogleDriveError("Unsupported Drive share type.")
+        if role not in ("reader", "writer", "commenter"):
+            raise GoogleDriveError("Unsupported Drive share role.")
+        body = {"type": perm_type, "role": role}
+        if perm_type == "user":
+            if not email:
+                raise GoogleDriveError("Enter an email address to share with.")
+            body["emailAddress"] = email
+            body["sendNotificationEmail"] = False
+        return self._json(
             "POST",
             f"{DRIVE_API}/files/{file_id}/permissions?supportsAllDrives=true",
-            json={
-                "type": "user",
-                "role": "reader",
-                "emailAddress": email,
-                "sendNotificationEmail": False,
-            },
+            json=body,
+        )
+
+    def create_reader_permission(self, file_id, email):
+        data = self.create_permission(
+            file_id, perm_type="user", role="reader", email=email
         )
         return data.get("id", "")
 

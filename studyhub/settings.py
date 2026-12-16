@@ -31,6 +31,7 @@ GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.0-flash")
 GOOGLE_DRIVE_CLIENT_ID = os.environ.get("GOOGLE_DRIVE_CLIENT_ID", "")
 GOOGLE_DRIVE_CLIENT_SECRET = os.environ.get("GOOGLE_DRIVE_CLIENT_SECRET", "")
 GOOGLE_PICKER_API_KEY = os.environ.get("GOOGLE_PICKER_API_KEY", "")
+GOOGLE_PICKER_APP_ID = os.environ.get("GOOGLE_PICKER_APP_ID", "")
 GOOGLE_TOKEN_ENCRYPTION_KEY = os.environ.get("GOOGLE_TOKEN_ENCRYPTION_KEY", "")
 
 ON_VERCEL = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
@@ -206,7 +207,9 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
 
-# Vercel's filesystem is read-only, so uploads must live in Postgres.
+# Vercel's filesystem is read-only, so profile avatars (the only files this
+# app still stores itself) live in Postgres. Documents never use this
+# backend: every upload is stored in the owner's Google Drive.
 # Local development keeps Django's default FileSystemStorage (MEDIA_ROOT).
 if ON_VERCEL:
     STORAGES = {

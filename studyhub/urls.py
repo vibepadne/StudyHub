@@ -60,6 +60,8 @@ urlpatterns = [
     path("cloud/google/upload-complete/", material_views.google_upload_complete, name="google-upload-complete"),
     path("cloud/google/import/", material_views.google_import, name="google-import"),
     path("materials/<int:material_id>/stream/", material_views.material_stream, name="material-stream"),
+    path("materials/<int:material_id>/drive-share/", material_views.material_drive_share, name="material-drive-share"),
+    path("materials/<int:material_id>/drive-share/revoke/", material_views.material_drive_share_revoke, name="material-drive-share-revoke"),
     path("shared/transfers/process/", material_views.transfer_process, name="transfer-process"),
 
     path("shared/", material_views.shared_lists, name="shared-lists"),

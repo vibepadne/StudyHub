@@ -4,43 +4,111 @@ Documents are stored in each user's own Google Drive under a `StudyHub/`
 folder (`My Documents/` for their library, `Shared/` for copies received
 from other users). The StudyHub server keeps only Drive file references.
 
+> Google moved the OAuth consent-screen settings into the **Google Auth
+> Platform** (Branding, Audience, Data Access, Clients, Verification
+> Center), and the Picker now requires the Cloud **project number** as its
+> App ID and `https://docs.google.com/*` in the API-key website
+> restrictions. The steps below match the current console.
+
 ## 1. Create the Google Cloud project
 
 1. In [Google Cloud Console](https://console.cloud.google.com/), create (or
    pick) a project.
-2. Enable these APIs: **Google Drive API** and **Google Picker API**.
-3. Configure the **OAuth consent screen** (External):
-   - App name: `StudyHub`, support email: yours.
-   - Scopes used: `openid`, `email`,
-     `https://www.googleapis.com/auth/drive.file` (the app only touches
-     files/folders it creates, plus files picked with the Picker).
-   - While developing, add your own/test Google accounts under
-     **Test users**. When you're ready for **every** user to connect their
-     own Google account, click **Publish app** on the consent screen —
-     until published, only listed test users (max 100) can connect. (Google
-     may require scope verification to remove its "unverified app" warning;
-     publishing alone lets everyone connect.)
+2. Go to **APIs & Services → Library** and enable:
+   - **Google Drive API**
+   - **Google Picker API**
+3. Note the **project number** from **IAM & Admin → Settings**. This is the
+   Picker **App ID** (`GOOGLE_PICKER_APP_ID` / the "Picker App ID" field on
+   the setup page) — not the OAuth client ID. The OAuth client and App ID
+   must come from the same Cloud project.
 
-## 2. Credentials
+## 2. Configure the Google Auth Platform
 
-Create both of these under **APIs & Services → Credentials**:
+Open **Google Auth Platform** (in Google Cloud Console; a fresh project
+shows **Get started** first). The old "OAuth consent screen" page is now
+split into:
 
-- **OAuth client ID (Web application)** — your `GOOGLE_DRIVE_CLIENT_ID` /
-  `GOOGLE_DRIVE_CLIENT_SECRET`. Authorized redirect URI (one is enough for
-  both Connect Google Drive and Login with Google — the host/scheme/port
-  must exactly match the address you use in the browser):
+- **Branding** — set:
+  - App name: `StudyHub`, user support email, developer contact email.
+  - **Authorized domains**: add your production domain (for example
+    `example.com`) *before* adding redirect URIs or JavaScript origins.
+  - For an External app in production that needs verification, also add
+    homepage, privacy policy and terms of service URLs.
+- **Audience** — set the user type and publishing status:
+  - Choose **External** (available to any Google Account). Do **not** choose
+    **Personal** (only the single Google Account that created the project
+    can connect, and it cannot be switched to External later). **Internal**
+    is only for accounts in your Google Workspace organization.
+  - While developing, keep publishing status **Testing** and add your
+    test Google accounts under **Test users** (up to 100). Important:
+    while the app is in Testing, each user's authorization — including the
+    Drive refresh token — **expires after 7 days**, so users must reconnect.
+  - When ready for all users, click **Publish app** on the **Audience**
+    page to move to **In production**. Google may still show an "unverified
+    app" warning and apply a 100-new-user cap for sensitive/restricted
+    scopes until verification is completed in the **Verification Center**;
+    publishing alone lets users outside the test list connect.
+- **Data Access** — click **ADD OR REMOVE SCOPES** and include:
+  - `openid`
+  - `email`
+  - `profile`
+  - `https://www.googleapis.com/auth/drive.file`
+
+  Only scopes for enabled APIs are listed; use **Manually add scopes** if
+  needed (enable the Drive API first). `drive.file` lets the app touch only
+  files/folders it creates plus files picked with the Picker, and keeps the
+  permission/verification burden much lower than full Drive access.
+
+## 3. Create credentials
+
+### OAuth client ID (Web application)
+
+Go to **Google Auth Platform → Clients → Create client**, choose
+**Web application**, and add:
+
+- **Authorized redirect URIs** (exact scheme, host and port; no wildcards;
+  changes can take 5 minutes to a few hours to take effect):
   - `http://localhost:8000/integrations/google/callback/`
   - `https://<your-production-domain>/integrations/google/callback/`
-- **API key** — your `GOOGLE_PICKER_API_KEY`. Restrict it to the Picker API
-  (and Drive API if desired) and to your HTTP referrers
-  (`localhost:8000/*`, your production domain).
+- **Authorized JavaScript origins** (needed for the Picker token client):
+  - `http://localhost:8000`
+  - `https://<your-production-domain>`
 
-## 3. Give the credentials to StudyHub (pick one)
+The same Web application client is used for both **Connect Google Drive**
+and **Sign in with Google**. JavaScript origins must be HTTPS except for
+localhost, and cannot contain a path, query or wildcard.
+
+**Copy the client secret immediately when creating the client.** Google now
+shows the full secret only once at creation; afterwards only the last four
+characters are visible. If it is lost, open the client and use **Add
+Secret** to create a new secret, update StudyHub, then disable/delete the old
+one. Never commit the secret to git. Unused OAuth clients can also be deleted
+automatically after six months of inactivity.
+
+### Picker API key and App ID
+
+1. Go to **APIs & Services → Credentials → Create credentials → API key**.
+   This is `GOOGLE_PICKER_API_KEY`.
+2. Restrict the key:
+   - **Application restrictions → Websites**: add your app origin(s)
+     (`http://localhost:8000/*`, `https://<your-production-domain>/*`)
+     **and** `https://docs.google.com/*`. The Picker renders in an iframe on
+     `docs.google.com`; without that entry it fails with
+     `API developer key is invalid`.
+   - **API restrictions**: select **Google Picker API** (and **Google Drive
+     API** if you restrict the key to the APIs your project uses).
+3. Copy the **project number** from **IAM & Admin → Settings** as the
+   Picker **App ID** (`GOOGLE_PICKER_APP_ID`). Google requires
+   `PickerBuilder.setAppId(projectNumber)` for the `drive.file` scope;
+   StudyHub passes this value automatically.
+
+## 4. Give the credentials to StudyHub (pick one)
 
 **Option A — admin setup page (recommended, works on Vercel):** sign in
 with a staff/admin account and open `/integrations/google/setup/`, paste
-the client ID, client secret and Picker API key, and save. Values are
-stored in the database (secret encrypted). No restart needed.
+the client ID, client secret, Picker API key and Picker App ID (project
+number), and save. Values are stored in the database (secret encrypted). No
+restart needed.
 
 **Option B — environment variables:**
 
@@ -48,6 +116,7 @@ stored in the database (secret encrypted). No restart needed.
 GOOGLE_DRIVE_CLIENT_ID=...
 GOOGLE_DRIVE_CLIENT_SECRET=...
 GOOGLE_PICKER_API_KEY=...
+GOOGLE_PICKER_APP_ID=...
 # Optional: encrypts stored OAuth refresh tokens (any secret works; it is
 # stretched into a Fernet key). Generate one with:
 #   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
@@ -59,6 +128,38 @@ Option A take precedence over env vars. Either way, **every user then
 connects their own Google account** from **Profile → Google Drive** (one
 app OAuth client, one `CloudAccount` + `StudyHub/` folder tree per user);
 the folders are created automatically on connect.
+
+## 5. Run and connect
+
+```powershell
+python manage.py runserver
+```
+
+Open **exactly** `http://localhost:8000` (not `127.0.0.1`, unless you
+registered both redirect URIs/origins), then either:
+
+- click **Continue with Google** on login/register, or
+- log in and go to **Profile → Google Drive → Connect**.
+
+On Vercel, SQLite is read-only — connect a Postgres database
+(`DATABASE_URL` / `POSTGRES_URL`) and run migrations before connecting
+Drive. Existing local documents can be moved with **Profile → Google Drive
+→ "Move my documents to Google Drive"**; each file is verified in Drive
+before its server copy is deleted.
+
+Troubleshooting:
+
+- `redirect_uri_mismatch` — the callback URI does not exactly match the
+  browser origin (scheme/host/port); fix it on the Clients page and wait a
+  few minutes.
+- `access_denied` — the account is not a test user while Testing, the app
+  is not published, or a Workspace admin blocks third-party apps.
+- Reconnect prompts after ~7 days — expected for test users in Testing
+  mode; publish the app to stop token expiry.
+- `API developer key is invalid` — add `https://docs.google.com/*` to the
+  API key's website restrictions.
+- `invalid_client` / deleted client — check the client ID/secret, or create
+  a new client (unused clients are removed after six months).
 
 ## Behavior notes
 

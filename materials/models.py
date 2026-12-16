@@ -86,12 +86,14 @@ class GoogleDriveAppConfig(models.Model):
     refresh tokens are then stored per-user on CloudAccount. Configurable
     from the staff setup page (/integrations/google/setup/) so production
     deployments don't need env-var changes + restarts; env vars
-    (GOOGLE_DRIVE_CLIENT_ID/SECRET) still work as a fallback.
+    (GOOGLE_DRIVE_CLIENT_ID/SECRET, GOOGLE_PICKER_API_KEY/APP_ID) still work
+    as fallbacks.
     """
 
     client_id = models.CharField(max_length=255, blank=True, default="")
     client_secret_encrypted = models.TextField(blank=True, default="")
     picker_api_key = models.CharField(max_length=255, blank=True, default="")
+    picker_app_id = models.CharField(max_length=64, blank=True, default="")
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -201,6 +203,11 @@ class Material(models.Model):
         max_length=128, blank=True, default=""
     )
     converted_external_name = models.CharField(max_length=255, blank=True, default="")
+    # Drive-native "anyone with the link" share (permissions.create). Only the
+    # anyone-permission is tracked here so it can be revoked; per-email shares
+    # are created on the owner's Drive but managed in Drive itself.
+    drive_permission_id = models.CharField(max_length=128, blank=True, default="")
+    drive_web_view_link = models.CharField(max_length=500, blank=True, default="")
     uploaded_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

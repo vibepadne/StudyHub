@@ -45,6 +45,21 @@ class SharedCombineTests(TestCase):
             file=SimpleUploadedFile("slides.txt", b"wave slides"),
             file_type="doc",
         )
+        # Combining now relays documents into the receiver's own Google
+        # Drive (never this server's storage): connect the recipient and
+        # stand in a fake Drive client for the relay.
+        account = CloudAccount.objects.create(
+            user=self.recipient, provider_email="bob@example.com"
+        )
+        account.set_refresh_token("fake-refresh")
+        account.save(update_fields=["refresh_token_encrypted"])
+        fake = _FakeDriveClient()
+        for target, kwargs in [
+            ("materials.views.drive_client_for", {"return_value": fake}),
+            ("materials.views.ensure_topic_folder", {"return_value": "folder1"}),
+        ]:
+            started = patch(target, **kwargs).start()
+            self.addCleanup(started.stop)
         self.client.force_login(self.recipient)
 
     def _share(self, *, with_topic=None, with_subject=None, password=""):
@@ -80,8 +95,11 @@ class SharedCombineTests(TestCase):
         titles = set(topic.materials.values_list("title", flat=True))
         self.assertEqual(titles, {"Wave notes"})
         copied = topic.materials.get()
-        self.assertTrue(copied.file.read())
-        self.assertNotEqual(copied.file.name, self.material_a.file.name)
+        # The copy lives in the recipient's Drive, not on this server.
+        self.assertTrue(copied.is_cloud)
+        self.assertTrue(copied.external_name.startswith("notes"))
+        self.assertTrue(copied.external_name.endswith(".txt"))
+        self.assertFalse(copied.file)
 
     def test_combine_default_topic_name(self):
         share = self._share(with_topic=self.topic)
@@ -1539,6 +1557,19 @@ class SharedLogicRegressionTests(TestCase):
             file_type="doc",
         )
         os.remove(os.path.join(TEMP_MEDIA, bad.file.name))
+        # The recipient must have Drive connected to receive the good doc.
+        account = CloudAccount.objects.create(
+            user=self.recipient, provider_email="recv@example.com"
+        )
+        account.set_refresh_token("fake-refresh")
+        account.save(update_fields=["refresh_token_encrypted"])
+        fake = _FakeDriveClient()
+        for target, kwargs in [
+            ("materials.views.drive_client_for", {"return_value": fake}),
+            ("materials.views.ensure_topic_folder", {"return_value": "folder1"}),
+        ]:
+            started = patch(target, **kwargs).start()
+            self.addCleanup(started.stop)
         self.client.force_login(self.recipient)
         response = self.client.post(
             reverse("shared-combine"),
@@ -2016,6 +2047,7 @@ class _FakeDriveClient:
     def __init__(self):
         self.folders = {}
         self.permissions = []
+        self.created_permissions = []
         self.deleted_permissions = []
         self.copies = []
         self.moves = []
@@ -2062,6 +2094,12 @@ class _FakeDriveClient:
     def create_reader_permission(self, file_id, email):
         self.permissions.append((file_id, email))
         return "perm-1"
+
+    def create_permission(self, file_id, perm_type="anyone", role="reader", email=None):
+        self.created_permissions.append(
+            {"file_id": file_id, "type": perm_type, "role": role, "email": email}
+        )
+        return {"id": "perm-drive-1"}
 
     def delete_permission(self, file_id, permission_id):
         self.deleted_permissions.append((file_id, permission_id))
@@ -2198,6 +2236,85 @@ class GoogleDriveTests(TestCase):
         self.assertEqual(material.external_name, "lecture.txt")
         self.assertFalse(material.file)
 
+    def test_upload_complete_rejects_file_outside_topic_folder(self):
+        # A client may only register the file the resumable session created
+        # inside its topic folder — never an arbitrary Drive file ID.
+        self.fake.metadata["drv-outside"] = {
+            "id": "drv-outside", "name": "lecture.txt",
+            "mimeType": "text/plain", "size": "12", "parents": ["elsewhere"],
+        }
+        self._patch_drive_everywhere()
+        with patch("materials.views.ensure_topic_folder", return_value="folder1"):
+            self.client.force_login(self.sender)
+            response = self.client.post(
+                reverse("google-upload-complete"),
+                data=json_dumps({"topic_id": self.topic.pk, "file_id": "drv-outside"}),
+                content_type="application/json",
+            )
+        self.assertEqual(response.status_code, 400, response.content[:300])
+        self.assertFalse(Material.objects.filter(external_file_id="drv-outside").exists())
+        self.assertEqual(self.fake.moves, [])
+
+    def test_oauth_callback_without_session_state_is_rejected(self):
+        user = User.objects.create_user("gstate", password="test12345")
+        self.client.force_login(user)
+        with patch("materials.views.exchange_code") as exchange:
+            response = self.client.get(
+                reverse("google-callback") + "?code=abc&state=whatever"
+            )
+        self.assertEqual(response.status_code, 302)
+        exchange.assert_not_called()
+        self.assertFalse(CloudAccount.objects.filter(user=user).exists())
+
+    def test_drive_share_anyone_link_and_revoke(self):
+        self.fake.metadata["src-1"] = {
+            "id": "src-1", "name": "notes.txt", "mimeType": "text/plain",
+            "size": "4", "parents": ["folder1"],
+            "webViewLink": "https://drive.google.com/file/d/src-1/view",
+        }
+        self._patch_drive_everywhere()
+        self.client.force_login(self.sender)
+        response = self.client.post(
+            reverse("material-drive-share", args=[self.material.pk]),
+            {"anyone": "1", "role": "reader"},
+        )
+        self.assertEqual(response.status_code, 302, response.content[:300])
+        self.material.refresh_from_db()
+        self.assertEqual(self.material.drive_permission_id, "perm-drive-1")
+        self.assertEqual(
+            self.material.drive_web_view_link,
+            "https://drive.google.com/file/d/src-1/view",
+        )
+        self.assertEqual(
+            self.fake.created_permissions,
+            [{"file_id": "src-1", "type": "anyone", "role": "reader", "email": None}],
+        )
+        response = self.client.post(
+            reverse("material-drive-share-revoke", args=[self.material.pk]), {}
+        )
+        self.assertEqual(response.status_code, 302)
+        self.material.refresh_from_db()
+        self.assertEqual(self.material.drive_permission_id, "")
+        self.assertEqual(self.material.drive_web_view_link, "")
+        self.assertIn(("src-1", "perm-drive-1"), self.fake.deleted_permissions)
+
+    def test_drive_share_email_and_non_owner_forbidden(self):
+        self._patch_drive_everywhere()
+        self.client.force_login(self.sender)
+        response = self.client.post(
+            reverse("material-drive-share", args=[self.material.pk]),
+            {"email": "friend@example.com", "role": "writer"},
+        )
+        self.assertEqual(response.status_code, 302, response.content[:300])
+        self.assertEqual(self.fake.created_permissions[0]["type"], "user")
+        self.assertEqual(self.fake.created_permissions[0]["email"], "friend@example.com")
+        self.client.force_login(self.receiver)
+        response = self.client.post(
+            reverse("material-drive-share", args=[self.material.pk]),
+            {"anyone": "1"},
+        )
+        self.assertEqual(response.status_code, 404)
+
     def test_password_share_copies_nothing_until_unlocked(self):
         from .transfers import process_queued_transfers, queue_share_for_transfer
 
@@ -2320,6 +2437,9 @@ class GoogleDriveTests(TestCase):
         user = User.objects.create_user("gnewbie", password="test12345")
         self.client.force_login(user)
         fake = _FakeDriveClient()
+        session = self.client.session
+        session["google_oauth"] = {"state": "whatever", "flow": "connect", "next": ""}
+        session.save()
         with patch(
             "materials.views.exchange_code",
             return_value={
@@ -2382,18 +2502,20 @@ class GoogleDriveTests(TestCase):
         config.client_id = "db-client-id"
         config.set_client_secret("db-secret")
         config.picker_api_key = "db-picker-key"
+        config.picker_app_id = "123456789012"
         config.save()
         lonely = User.objects.create_user("ganyuser", password="test12345")
         self.client.force_login(lonely)
         with override_settings(
             GOOGLE_DRIVE_CLIENT_ID="", GOOGLE_DRIVE_CLIENT_SECRET="",
-            GOOGLE_PICKER_API_KEY="",
+            GOOGLE_PICKER_API_KEY="", GOOGLE_PICKER_APP_ID="",
         ):
             from .google_drive import google_configured
 
             self.assertTrue(google_configured())
             dashboard = self.client.get(reverse("dashboard"))
             self.assertContains(dashboard, "GOOGLE_CLIENT_ID")
+            self.assertContains(dashboard, 'GOOGLE_PICKER_APP_ID = "123456789012"')
             self.assertNotContains(dashboard, "Server setup needed")
 
     def test_google_setup_page_is_staff_only_and_encrypts_secret(self):
@@ -2411,11 +2533,13 @@ class GoogleDriveTests(TestCase):
                 "client_id": "setup-client-id",
                 "client_secret": "setup-secret-value",
                 "picker_api_key": "setup-picker-key",
+                "picker_app_id": "987654321012",
             },
         )
         self.assertEqual(response.status_code, 302)
         config = GoogleDriveAppConfig.get_solo()
         self.assertEqual(config.client_id, "setup-client-id")
+        self.assertEqual(config.picker_app_id, "987654321012")
         self.assertNotIn("setup-secret-value", config.client_secret_encrypted)
         self.assertEqual(config.get_client_secret(), "setup-secret-value")
         # Blank secret on the next save keeps the stored one.
@@ -2425,6 +2549,7 @@ class GoogleDriveTests(TestCase):
                 "client_id": "setup-client-id",
                 "client_secret": "",
                 "picker_api_key": "setup-picker-key",
+                "picker_app_id": "987654321012",
             },
         )
         config.refresh_from_db()
@@ -2477,6 +2602,9 @@ class GoogleLoginTests(TestCase):
         self.fake = _FakeDriveClient()
 
     def _callback(self, userinfo):
+        session = self.client.session
+        session["google_oauth"] = {"state": "x", "flow": "login", "next": ""}
+        session.save()
         tokens = {
             "access_token": "ya-token",
             "refresh_token": "rt-login",
