@@ -56,6 +56,7 @@ SHARED_FOLDER_NAME = "Shared"
 # Google Workspace "native" files have no binary content to copy/download;
 # they must be exported to a regular format. PDF is viewable in StudyHub
 # without a server-side Office converter.
+GOOGLE_SLIDES_MIME = "application/vnd.google-apps.presentation"
 GOOGLE_EXPORT_FORMATS = {
     "application/vnd.google-apps.document": ("application/pdf", ".pdf"),
     "application/vnd.google-apps.spreadsheet": ("application/pdf", ".pdf"),
@@ -650,14 +651,30 @@ class GoogleDriveClient:
         except ValueError:
             return {}
 
-    def upload_stream_to_folder(self, stream, size, filename, folder_id, content_type=None):
+    def upload_stream_to_folder(
+        self,
+        stream,
+        size,
+        filename,
+        folder_id,
+        content_type=None,
+        convert_to=None,
+    ):
         """Server-side streaming upload (migration / relay) — bytes are never
-        stored by StudyHub, they flow straight into the resumable session."""
+        stored by StudyHub, they flow straight into the resumable session.
+
+        When ``convert_to`` is a Google Workspace MIME type (for example
+        Google Slides), Drive converts the uploaded file as part of the
+        upload and the response is the converted file resource.
+        """
         mime = (
             content_type
             or mimetypes.guess_type(filename)[0]
             or "application/octet-stream"
         )
+        metadata = {"name": filename, "parents": [folder_id]}
+        if convert_to:
+            metadata["mimeType"] = convert_to
         size = int(size or 0)
         temp_path = None
         handle = stream
@@ -670,7 +687,7 @@ class GoogleDriveClient:
                 size = os.path.getsize(temp_path)
                 handle = open(temp_path, "rb")
             session_uri = self.create_resumable_upload(
-                {"name": filename, "parents": [folder_id]},
+                metadata,
                 size=size,
                 content_type=mime,
             )

@@ -86,7 +86,7 @@ def health(request):
     return JsonResponse(
         {
             "ok": True,
-            "build": "2026-12-17-picker-referrer-fix",
+            "build": "2026-12-18-slide-preview-drive-conversion",
             "google_token_encryption_available": token_encryption_available,
             "database_engine": db.get("ENGINE"),
             "database_host": db.get("HOST", ""),

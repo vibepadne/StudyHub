@@ -2067,6 +2067,8 @@ class _FakeDriveClient:
         self.upload_chunks = []
         self.uploads = []
         self.exported = []
+        self.downloads = []
+        self.conversions = []
 
     def ensure_folder(self, name, parent_id=None):
         key = (parent_id, name)
@@ -2119,12 +2121,19 @@ class _FakeDriveClient:
         self.exported.append((file_id, mime_type))
         return b"%PDF-1.4 exported"
 
-    def upload_stream_to_folder(self, stream, size, filename, folder_id, content_type=None):
+    def upload_stream_to_folder(
+        self, stream, size, filename, folder_id, content_type=None, convert_to=None
+    ):
         data = stream.read() if hasattr(stream, "read") else b"".join(stream)
+        if convert_to:
+            self.conversions.append((filename, folder_id, content_type, convert_to))
+            file_id = "drv-slides-temp"
+        else:
+            file_id = "drv-migrated"
         return {
-            "id": "drv-migrated",
+            "id": file_id,
             "name": filename,
-            "mimeType": content_type or "text/plain",
+            "mimeType": convert_to or content_type or "text/plain",
             "size": str(len(data)),
         }
 
@@ -2159,6 +2168,7 @@ class _FakeDriveClient:
         self.deleted_files.append(file_id)
 
     def download_response(self, file_id, range_header=None):
+        self.downloads.append(file_id)
         return _FakeDriveResponse()
 
 
@@ -2214,6 +2224,22 @@ class GoogleDriveTests(TestCase):
             patch("materials.material_files.drive_client_for", return_value=self.fake)
         )
         return stack
+
+    def _cloud_slide(self, name="Lecture.pptx", file_id="slides-src"):
+        return Material.objects.create(
+            topic=self.topic,
+            owner=self.sender,
+            title="Lecture slides",
+            file_type="slide",
+            storage_provider="google_drive",
+            external_file_id=file_id,
+            external_name=name,
+            external_mime_type=(
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            ),
+            external_size=1234,
+            cloud_account=self.sender_account,
+        )
 
     def test_refresh_token_encrypted_at_rest(self):
         raw = CloudAccount.objects.get(pk=self.sender_account.pk).refresh_token_encrypted
@@ -2479,6 +2505,308 @@ class GoogleDriveTests(TestCase):
         self.assertEqual(
             request.call_args.kwargs["params"], {"mimeType": "application/pdf"}
         )
+
+    def test_drive_stream_upload_conversion_sends_target_mime_type(self):
+        from .google_drive import GoogleDriveClient
+
+        client = GoogleDriveClient(self.sender_account)
+        created = {}
+        session_response = SimpleNamespace(
+            status_code=200,
+            headers={"Location": "https://upload.example/session"},
+            content=b"",
+        )
+        put_response = SimpleNamespace(
+            status_code=200,
+            json=lambda: {
+                "id": "slides-temp",
+                "name": "Deck",
+                "mimeType": "application/vnd.google-apps.presentation",
+            },
+            content=b"{}",
+        )
+
+        def fake_request(method, url, **kwargs):
+            created["method"] = method
+            created["url"] = url
+            created["json"] = kwargs.get("json")
+            created["headers"] = kwargs.get("headers")
+            return session_response
+
+        source_mime = (
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        )
+        with patch.object(
+            self.sender_account, "get_access_token", return_value="tok"
+        ), patch(
+            "materials.google_drive.requests.request", side_effect=fake_request
+        ), patch(
+            "materials.google_drive.requests.put", return_value=put_response
+        ) as put:
+            meta = client.upload_stream_to_folder(
+                iter([b"pptx-bytes"]),
+                10,
+                "Deck.pptx",
+                "folder1",
+                content_type=source_mime,
+                convert_to="application/vnd.google-apps.presentation",
+            )
+        self.assertEqual(meta["id"], "slides-temp")
+        self.assertEqual(created["method"], "POST")
+        self.assertIn("uploadType=resumable", created["url"])
+        self.assertEqual(
+            created["json"]["mimeType"], "application/vnd.google-apps.presentation"
+        )
+        self.assertEqual(created["json"]["parents"], ["folder1"])
+        self.assertEqual(
+            created["headers"]["X-Upload-Content-Type"], source_mime
+        )
+        self.assertTrue(put.called)
+        self.assertEqual(put.call_args.kwargs["headers"]["Content-Type"], source_mime)
+
+    def test_viewer_converts_cloud_slide_to_pdf_via_drive(self):
+        self.material.delete()
+        slide = self._cloud_slide()
+        self._patch_drive_everywhere()
+        self.client.force_login(self.sender)
+        with patch(
+            "materials.google_drive.ensure_topic_folder", return_value="folder1"
+        ), patch("materials.signals.index_material"):
+            first = self.client.get(
+                reverse("subject-viewer", args=[self.subject.pk])
+            )
+            second = self.client.get(
+                reverse("subject-viewer", args=[self.subject.pk])
+            )
+        self.assertEqual(first.status_code, 200, first.content[:300])
+        content = first.content.decode()
+        self.assertIn('class="pdf-frame"', content)
+        self.assertIn(
+            f"/materials/{slide.pk}/stream/?kind=converted", content
+        )
+        self.assertNotIn("can't be previewed", content)
+        self.assertEqual(
+            self.fake.conversions,
+            [
+                (
+                    "Lecture.pptx",
+                    "folder1",
+                    "application/vnd.openxmlformats-officedocument."
+                    "presentationml.presentation",
+                    "application/vnd.google-apps.presentation",
+                )
+            ],
+        )
+        self.assertEqual(self.fake.downloads, ["slides-src"])
+        self.assertEqual(
+            self.fake.exported, [("drv-slides-temp", "application/pdf")]
+        )
+        self.assertEqual(
+            self.fake.uploads,
+            [
+                (
+                    "Lecture.pdf",
+                    "folder1",
+                    "application/pdf",
+                    len(b"%PDF-1.4 exported"),
+                )
+            ],
+        )
+        self.assertIn("drv-slides-temp", self.fake.deleted_files)
+        slide.refresh_from_db()
+        self.assertEqual(slide.converted_external_file_id, "drv-uploaded")
+        self.assertEqual(slide.converted_external_name, "Lecture.pdf")
+        # The saved converted PDF is reused on later views.
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(len(self.fake.conversions), 1)
+        self.assertEqual(len(self.fake.uploads), 1)
+        self.assertEqual(len(self.fake.exported), 1)
+
+    def test_viewer_survives_slide_conversion_failure_and_cleans_temp(self):
+        from .google_drive import GoogleDriveError
+
+        self.material.delete()
+        slide = self._cloud_slide(name="Broken.odp", file_id="slides-broken")
+        self._patch_drive_everywhere()
+        self.client.force_login(self.sender)
+        with patch(
+            "materials.google_drive.ensure_topic_folder", return_value="folder1"
+        ), patch.object(
+            self.fake,
+            "export_file",
+            side_effect=GoogleDriveError("Google Drive export failed."),
+        ):
+            response = self.client.get(
+                reverse("material-viewer", args=[slide.pk])
+            )
+        self.assertEqual(response.status_code, 200, response.content[:300])
+        self.assertNotIn(b'class="pdf-frame"', response.content)
+        self.assertIn(b"can't be previewed", response.content)
+        self.assertIn("drv-slides-temp", self.fake.deleted_files)
+        self.assertEqual(self.fake.uploads, [])
+        slide.refresh_from_db()
+        self.assertEqual(slide.converted_external_file_id, "")
+        self.assertFalse(slide.has_converted_pdf)
+
+    def test_viewer_exports_native_google_slides_directly(self):
+        self.material.delete()
+        slide = Material.objects.create(
+            topic=self.topic,
+            owner=self.sender,
+            title="Google Slides deck",
+            file_type="slide",
+            storage_provider="google_drive",
+            external_file_id="gslides-1",
+            external_name="Deck",
+            external_mime_type="application/vnd.google-apps.presentation",
+            cloud_account=self.sender_account,
+        )
+        self._patch_drive_everywhere()
+        self.client.force_login(self.sender)
+        with patch(
+            "materials.google_drive.ensure_topic_folder", return_value="folder1"
+        ), patch("materials.signals.index_material"):
+            response = self.client.get(
+                reverse("material-viewer", args=[slide.pk])
+            )
+        self.assertEqual(response.status_code, 200, response.content[:300])
+        self.assertIn(b'class="pdf-frame"', response.content)
+        self.assertEqual(self.fake.conversions, [])
+        self.assertEqual(self.fake.downloads, [])
+        self.assertEqual(
+            self.fake.exported, [("gslides-1", "application/pdf")]
+        )
+        self.assertEqual(self.fake.deleted_files, [])
+        self.assertEqual(
+            self.fake.uploads,
+            [("Deck.pdf", "folder1", "application/pdf", 17)],
+        )
+        slide.refresh_from_db()
+        self.assertEqual(slide.converted_external_file_id, "drv-uploaded")
+        self.assertEqual(slide.converted_external_name, "Deck.pdf")
+
+    def test_upload_complete_converts_slide_to_pdf(self):
+        self.fake.metadata["drv-slide"] = {
+            "id": "drv-slide",
+            "name": "Week 1.pptx",
+            "mimeType": (
+                "application/vnd.openxmlformats-officedocument."
+                "presentationml.presentation"
+            ),
+            "size": "1234",
+            "parents": ["folder1"],
+        }
+        self._patch_drive_everywhere()
+        self.client.force_login(self.sender)
+        with patch(
+            "materials.views.ensure_topic_folder", return_value="folder1"
+        ), patch(
+            "materials.google_drive.ensure_topic_folder", return_value="folder1"
+        ), patch("materials.signals.index_material"):
+            response = self.client.post(
+                reverse("google-upload-complete"),
+                data=json_dumps(
+                    {
+                        "topic_id": self.topic.pk,
+                        "file_id": "drv-slide",
+                        "title": "Week 1",
+                    }
+                ),
+                content_type="application/json",
+            )
+        self.assertEqual(response.status_code, 201, response.content[:300])
+        material = Material.objects.get(external_file_id="drv-slide")
+        self.assertEqual(material.file_type, "slide")
+        self.assertEqual(material.converted_external_file_id, "drv-uploaded")
+        self.assertEqual(material.converted_external_name, "Week 1.pdf")
+        self.assertEqual(
+            self.fake.conversions,
+            [
+                (
+                    "Week 1.pptx",
+                    "folder1",
+                    (
+                        "application/vnd.openxmlformats-officedocument."
+                        "presentationml.presentation"
+                    ),
+                    "application/vnd.google-apps.presentation",
+                )
+            ],
+        )
+        self.assertEqual(self.fake.downloads, ["drv-slide"])
+        self.assertEqual(self.fake.exported, [("drv-slides-temp", "application/pdf")])
+        self.assertEqual(self.fake.deleted_files, ["drv-slides-temp"])
+        self.assertEqual(
+            self.fake.uploads,
+            [("Week 1.pdf", "folder1", "application/pdf", 17)],
+        )
+
+    def test_google_import_converts_copied_slide_to_pdf(self):
+        self.fake.metadata["picked-slide"] = {
+            "id": "picked-slide",
+            "name": "Unit 2.odp",
+            "mimeType": "application/vnd.oasis.opendocument.presentation",
+            "size": "2048",
+            "parents": ["elsewhere"],
+        }
+        self._patch_drive_everywhere()
+        self.client.force_login(self.sender)
+        with patch(
+            "materials.views.ensure_topic_folder", return_value="folder1"
+        ), patch(
+            "materials.google_drive.ensure_topic_folder", return_value="folder1"
+        ), patch("materials.signals.index_material"):
+            response = self.client.post(
+                reverse("google-import"),
+                data=json_dumps(
+                    {
+                        "topic_id": self.topic.pk,
+                        "file_ids": ["picked-slide"],
+                    }
+                ),
+                content_type="application/json",
+            )
+        self.assertEqual(response.status_code, 201, response.content[:300])
+        material = Material.objects.get(external_file_id="copy-picked-slide")
+        self.assertEqual(material.file_type, "slide")
+        self.assertEqual(material.converted_external_file_id, "drv-uploaded")
+        self.assertEqual(material.converted_external_name, "Unit 2.pdf")
+        self.assertEqual(
+            self.fake.conversions,
+            [
+                (
+                    "Unit 2.odp",
+                    "folder1",
+                    "application/vnd.oasis.opendocument.presentation",
+                    "application/vnd.google-apps.presentation",
+                )
+            ],
+        )
+        self.assertEqual(self.fake.downloads, ["copy-picked-slide"])
+        self.assertEqual(self.fake.exported, [("drv-slides-temp", "application/pdf")])
+        self.assertEqual(self.fake.deleted_files, ["drv-slides-temp"])
+        self.assertEqual(
+            self.fake.uploads,
+            [("Unit 2.pdf", "folder1", "application/pdf", 17)],
+        )
+
+    def test_shared_recipient_does_not_convert_sender_slide(self):
+        self.material.delete()
+        slide = self._cloud_slide()
+        share = SharedAccess.objects.create(
+            shared_by=self.sender, shared_with=self.receiver, material=slide
+        )
+        self._patch_drive_everywhere()
+        self.client.force_login(self.receiver)
+        response = self.client.get(reverse("shared-open", args=[share.pk]))
+        self.assertEqual(response.status_code, 200, response.content[:300])
+        self.assertIn(b"can't be previewed", response.content)
+        self.assertEqual(self.fake.downloads, [])
+        self.assertEqual(self.fake.conversions, [])
+        self.assertEqual(self.fake.uploads, [])
+        self.assertEqual(self.fake.exported, [])
+        slide.refresh_from_db()
+        self.assertEqual(slide.converted_external_file_id, "")
 
     def test_upload_complete_creates_cloud_material(self):
         self.fake.metadata["drv-9"] = {

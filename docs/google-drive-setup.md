@@ -199,6 +199,13 @@ Troubleshooting:
   Slides and Drawings are exported to PDF during import so they can be
   previewed in StudyHub; other Google Workspace types (Forms, Sites) must be
   exported in Drive first.
+- **Presentation previews** for uploaded `.ppt`, `.pptx` and `.odp` files
+  are converted to PDF through the owner's Google Drive (Google Slides
+  conversion and PDF export), so previews work on Linux/Vercel without
+  Microsoft PowerPoint. The temporary Google Slides conversion is deleted
+  right away; only the original file and its converted PDF remain in the
+  owner's topic folder. Existing uploaded presentations convert lazily the
+  first time their owner opens the viewer.
 - **Sharing a cloud document** copies it into the receiver's
   `StudyHub/Shared/<sender>/<collection>/` folder. Password-protected
   shares copy nothing until the receiver enters the password; unprotected
