@@ -906,8 +906,24 @@ async function importMaterialFromDrive(e, topicId, topicCard) {
     showInstantToast("Connect Google Drive first (Profile → Google Drive).", "error");
     return;
   }
-  if (!window.GOOGLE_PICKER_API_KEY || !window.GOOGLE_PICKER_APP_ID) {
+  const pickerApiKey = String(window.GOOGLE_PICKER_API_KEY || "").trim();
+  const pickerAppId = String(window.GOOGLE_PICKER_APP_ID || "").trim();
+  if (!pickerApiKey || !pickerAppId) {
     showInstantToast("Google Drive import isn't configured on this server yet.", "error");
+    return;
+  }
+  if (!pickerApiKey.startsWith("AIza")) {
+    showInstantToast(
+      "The server's Google Picker API key is invalid. Ask an admin to paste the API key (starts with AIza...), not the OAuth client ID, in Google Drive setup.",
+      "error"
+    );
+    return;
+  }
+  if (!/^\d+$/.test(pickerAppId)) {
+    showInstantToast(
+      "The server's Google Picker App ID is invalid. Ask an admin to use the Google Cloud project number (digits only) in Google Drive setup.",
+      "error"
+    );
     return;
   }
   if (state.currentSubject) rememberTopic(state.currentSubject.id, topicId);
@@ -934,10 +950,12 @@ async function importMaterialFromDrive(e, topicId, topicCard) {
   }
   const picker = new window.google.picker.PickerBuilder()
     .setOAuthToken(tokenResponse.access_token)
-    .setDeveloperKey(window.GOOGLE_PICKER_API_KEY)
+    .setDeveloperKey(pickerApiKey)
     // Required for the drive.file scope: identifies the Cloud project
     // so files picked here become accessible to this app.
-    .setAppId(window.GOOGLE_PICKER_APP_ID)
+    .setAppId(pickerAppId)
+    // Google validates website-restricted API keys against this origin.
+    .setOrigin(window.location.origin)
     .addView(window.google.picker.ViewId.DOCS)
     .setCallback(async (data) => {
       if (!data || data.action !== window.google.picker.Action.PICKED) {

@@ -70,7 +70,8 @@ Go to **Google Auth Platform → Clients → Create client**, choose
   changes can take 5 minutes to a few hours to take effect):
   - `http://localhost:8000/integrations/google/callback/`
   - `https://<your-production-domain>/integrations/google/callback/`
-- **Authorized JavaScript origins** (needed for the Picker token client):
+- **Authorized JavaScript origins** (safe to include; some Google web
+  clients still check this origin):
   - `http://localhost:8000`
   - `https://<your-production-domain>`
 
@@ -156,8 +157,27 @@ Troubleshooting:
   is not published, or a Workspace admin blocks third-party apps.
 - Reconnect prompts after ~7 days — expected for test users in Testing
   mode; publish the app to stop token expiry.
-- `API developer key is invalid` — add `https://docs.google.com/*` to the
-  API key's website restrictions.
+- `API developer key is invalid` — check all of the following:
+  - The API key's **Application restrictions → Websites** list contains both
+    your app origin (`https://<your-production-domain>/*`) **and**
+    `https://docs.google.com/*`. The Picker runs in a `docs.google.com`
+    iframe and validates the key against the embedding page's `Referer`.
+  - The **Google Picker API** is enabled in Google Cloud and selected under
+    the key's **API restrictions** (or set API restrictions to "Don't restrict
+    key" while testing).
+  - `GOOGLE_PICKER_API_KEY` is the actual API key (starts with `AIza...`),
+    not the OAuth client ID or secret; `GOOGLE_PICKER_APP_ID` is the Cloud
+    **project number** (digits only), and the API key, App ID and OAuth client
+    all belong to the same Cloud project.
+  - Wait ~5 minutes after editing key restrictions; Google caches them.
+  - The deployment's response header must be
+    `Referrer-Policy: strict-origin-when-cross-origin` (StudyHub sets
+    `SECURE_REFERRER_POLICY` this way; Django's default `same-origin` strips
+    the referrer to `docs.google.com` and causes this error even with a
+    correctly restricted key). Check with `curl -I` on the dashboard URL.
+  - On browsers that block third-party cookies by default, allow cookies for
+    `docs.google.com` / this site if the Picker stays blank or still rejects
+    the key.
 - `invalid_client` / deleted client — check the client ID/secret, or create
   a new client (unused clients are removed after six months).
 

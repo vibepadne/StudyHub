@@ -140,11 +140,19 @@ def get_oauth_client_secret():
     return getattr(settings, "GOOGLE_DRIVE_CLIENT_SECRET", "")
 
 
+def _clean_google_setting(value):
+    """Trim copied whitespace and accidental surrounding quotes."""
+    value = str(value or "").strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1].strip()
+    return value
+
+
 def get_picker_api_key():
     config = _app_config()
     if config is not None and config.picker_api_key:
-        return config.picker_api_key
-    return getattr(settings, "GOOGLE_PICKER_API_KEY", "")
+        return _clean_google_setting(config.picker_api_key)
+    return _clean_google_setting(getattr(settings, "GOOGLE_PICKER_API_KEY", ""))
 
 
 def get_picker_app_id():
@@ -155,8 +163,36 @@ def get_picker_app_id():
     """
     config = _app_config()
     if config is not None and config.picker_app_id:
-        return config.picker_app_id
-    return getattr(settings, "GOOGLE_PICKER_APP_ID", "")
+        return _clean_google_setting(config.picker_app_id)
+    return _clean_google_setting(getattr(settings, "GOOGLE_PICKER_APP_ID", ""))
+
+
+def picker_api_key_format_valid():
+    return get_picker_api_key().startswith("AIza")
+
+
+def picker_app_id_format_valid():
+    return get_picker_app_id().isdigit()
+
+
+def picker_config_issues():
+    """Actionable Picker setup warnings; never includes secret values."""
+    issues = []
+    api_key = get_picker_api_key()
+    app_id = get_picker_app_id()
+    if api_key and not picker_api_key_format_valid():
+        issues.append(
+            "The Picker API key does not look like a Google API key "
+            "(it should start with AIza...). Copy the API key from "
+            "Google Cloud Console -> APIs & Services -> Credentials, "
+            "not the OAuth client ID or secret."
+        )
+    if app_id and not picker_app_id_format_valid():
+        issues.append(
+            "The Picker App ID must be the Google Cloud project number "
+            "(digits only), not the OAuth client ID."
+        )
+    return issues
 
 
 def google_configured():

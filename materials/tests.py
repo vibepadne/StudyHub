@@ -2562,12 +2562,55 @@ class GoogleDriveTests(TestCase):
 
         self.client.force_login(self.sender)
         page = self.client.get(reverse("dashboard"))
-        self.assertContains(page, "js/dashboard.js?v=36")
+        self.assertContains(page, "js/dashboard.js?v=37")
         self.assertNotContains(page, "accounts.google.com/gsi/client")
+        # Google Picker validates restricted keys against the embedding
+        # page's Referer; Django's default same-origin header breaks it.
+        self.assertEqual(
+            page["Referrer-Policy"], "strict-origin-when-cross-origin"
+        )
         with open(finders.find("js/dashboard.js"), encoding="utf-8") as handle:
             js = handle.read()
         self.assertIn("/cloud/google/picker-token/", js)
         self.assertNotIn("initTokenClient", js)
+        self.assertIn(".setOrigin(window.location.origin)", js)
+        self.assertIn("startsWith(\"AIza\")", js)
+
+    def test_google_picker_config_format_diagnostics(self):
+        from .google_drive import (
+            picker_api_key_format_valid,
+            picker_app_id_format_valid,
+            picker_config_issues,
+        )
+
+        with override_settings(
+            GOOGLE_PICKER_API_KEY='"AIzaSyValidKeyValue"',
+            GOOGLE_PICKER_APP_ID="123456789012",
+        ):
+            self.assertTrue(picker_api_key_format_valid())
+            self.assertTrue(picker_app_id_format_valid())
+            self.assertEqual(picker_config_issues(), [])
+
+        with override_settings(
+            GOOGLE_PICKER_API_KEY="1234-oauth-client.apps.googleusercontent.com",
+            GOOGLE_PICKER_APP_ID="client-id-not-number",
+        ):
+            self.assertFalse(picker_api_key_format_valid())
+            self.assertFalse(picker_app_id_format_valid())
+            issues = picker_config_issues()
+            self.assertEqual(len(issues), 2)
+            self.assertIn("AIza", issues[0])
+            self.assertIn("project number", issues[1])
+
+        response = self.client.get(reverse("health"))
+        health = response.json()
+        self.assertIn("google_picker_api_key_format_valid", health)
+        self.assertIn("google_picker_app_id_format_valid", health)
+        self.assertEqual(
+            health["referrer_policy"], "strict-origin-when-cross-origin"
+        )
+        # Never leak configured values through diagnostics.
+        self.assertNotIn("AIza", response.content.decode())
 
     def test_google_import_copies_picked_file_for_same_account(self):
         self.fake.metadata["picked-1"] = {

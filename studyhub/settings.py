@@ -51,6 +51,13 @@ DEBUG = os.environ.get("DEBUG", "true").lower() in ("true", "1", "yes") and not 
 
 ALLOWED_HOSTS = ["*"]
 
+# The Google Picker runs in an iframe on docs.google.com and validates
+# website-restricted API keys against the embedding page's Referer header.
+# Django's default "same-origin" policy strips that header cross-origin, so
+# the Picker fails with "The API developer key is invalid". This policy sends
+# only the origin (never path or query) to other sites.
+SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
+
 # Trust Vercel preview/production origins for CSRF validation.
 CSRF_TRUSTED_ORIGINS = [
     host if host.startswith(("http://", "https://")) else f"https://{host}"

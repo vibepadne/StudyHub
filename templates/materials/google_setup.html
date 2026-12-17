@@ -29,7 +29,13 @@
     (used for both Connect Google Drive and Login with Google) and your app's JavaScript origin (for example <code>http://localhost:8000</code>):</li>
   </ol>
   <p><code>{{ redirect_uri }}</code></p>
-  <p class="muted">Create a <strong>Picker API key</strong> under <em>APIs &amp; Services → Credentials</em> and restrict its website referrers to your app origin <em>and</em> <code>https://docs.google.com/*</code> (the Picker runs in a docs.google.com iframe). Enter your Cloud <strong>project number</strong> (IAM &amp; Admin → Settings) as the Picker App ID — Google requires it for the <code>drive.file</code> scope. The client secret is shown only once at creation; copy it now.</p>
+  {% if picker_issues %}
+    <p><span class="badge">Picker key needs attention</span></p>
+    <ul class="muted">
+      {% for issue in picker_issues %}<li>{{ issue }}</li>{% endfor %}
+    </ul>
+  {% endif %}
+  <p class="muted">Create a <strong>Picker API key</strong> under <em>APIs &amp; Services → Credentials</em> and restrict its website referrers to your app origin <em>and</em> <code>https://docs.google.com/*</code> (the Picker runs in a docs.google.com iframe). Also enable <strong>Google Picker API</strong> and select it under the key's API restrictions. Enter your Cloud <strong>project number</strong> (IAM &amp; Admin → Settings) as the Picker App ID — Google requires it for the <code>drive.file</code> scope. The client secret is shown only once at creation; copy it now.</p>
   <form method="post" class="profile-form">
     {% csrf_token %}
     <label>OAuth client ID

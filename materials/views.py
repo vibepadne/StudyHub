@@ -564,6 +564,8 @@ def google_setup(request):
             "reconnect once.)",
         )
         return redirect("google-setup")
+    from .google_drive import picker_config_issues
+
     return render(
         request,
         "materials/google_setup.html",
@@ -573,6 +575,7 @@ def google_setup(request):
             "redirect_uri": redirect_uri,
             "configured": google_configured(),
             "config_source": google_config_source(),
+            "picker_issues": picker_config_issues(),
         },
     )
 

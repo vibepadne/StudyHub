@@ -19,6 +19,8 @@ from materials.google_drive import (
     get_picker_app_id,
     google_config_source,
     google_configured,
+    picker_api_key_format_valid,
+    picker_app_id_format_valid,
 )
 from materials.models import Material, Subject
 
@@ -84,7 +86,7 @@ def health(request):
     return JsonResponse(
         {
             "ok": True,
-            "build": "2026-12-16-picker-token-import",
+            "build": "2026-12-17-picker-referrer-fix",
             "google_token_encryption_available": token_encryption_available,
             "database_engine": db.get("ENGINE"),
             "database_host": db.get("HOST", ""),
@@ -106,6 +108,9 @@ def health(request):
             "google_config_source": google_config_source(),
             "google_picker_configured": bool(get_picker_api_key()),
             "google_picker_app_id_configured": bool(get_picker_app_id()),
+            "google_picker_api_key_format_valid": picker_api_key_format_valid(),
+            "google_picker_app_id_format_valid": picker_app_id_format_valid(),
+            "referrer_policy": settings.SECURE_REFERRER_POLICY,
             "google_redirect_uri": request.build_absolute_uri(
                 reverse("google-callback")
             ),
