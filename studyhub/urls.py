@@ -60,6 +60,7 @@ urlpatterns = [
     path("cloud/google/upload-chunked/start/", material_views.google_upload_chunked_start, name="google-upload-chunked-start"),
     path("cloud/google/upload-chunk/<int:session_id>/", material_views.google_upload_chunk, name="google-upload-chunk"),
     path("cloud/google/upload-complete/", material_views.google_upload_complete, name="google-upload-complete"),
+    path("cloud/google/picker-token/", material_views.google_picker_token, name="google-picker-token"),
     path("cloud/google/import/", material_views.google_import, name="google-import"),
     path("materials/<int:material_id>/stream/", material_views.material_stream, name="material-stream"),
     path("materials/<int:material_id>/drive-share/", material_views.material_drive_share, name="material-drive-share"),

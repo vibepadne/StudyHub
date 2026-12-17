@@ -2524,6 +2524,51 @@ class GoogleDriveTests(TestCase):
         self.assertFalse(Material.objects.filter(external_file_id="drv-outside").exists())
         self.assertEqual(self.fake.moves, [])
 
+    def test_google_picker_token_requires_connection(self):
+        lonely = User.objects.create_user("gpickertoken", password="test12345")
+        self.client.force_login(lonely)
+        response = self.client.post(reverse("google-picker-token"))
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Connect Google Drive", response.json()["error"])
+
+    def test_google_picker_token_returns_server_token_without_caching(self):
+        self.client.force_login(self.sender)
+        with patch(
+            "materials.google_drive.get_access_token_for_account",
+            return_value="ya-picker-token",
+        ):
+            response = self.client.post(reverse("google-picker-token"))
+        self.assertEqual(response.status_code, 200, response.content[:300])
+        self.assertEqual(response.json(), {"access_token": "ya-picker-token"})
+        self.assertEqual(response["Cache-Control"], "no-store")
+
+    def test_google_picker_token_surfaces_refresh_error(self):
+        from .google_drive import GoogleDriveError
+
+        self.client.force_login(self.sender)
+        with patch(
+            "materials.google_drive.get_access_token_for_account",
+            side_effect=GoogleDriveError(
+                "Your Google Drive connection expired or was revoked. "
+                "Reconnect it from your profile."
+            ),
+        ):
+            response = self.client.post(reverse("google-picker-token"))
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("expired", response.json()["error"])
+
+    def test_dashboard_import_uses_server_picker_token_not_gsi(self):
+        from django.contrib.staticfiles import finders
+
+        self.client.force_login(self.sender)
+        page = self.client.get(reverse("dashboard"))
+        self.assertContains(page, "js/dashboard.js?v=36")
+        self.assertNotContains(page, "accounts.google.com/gsi/client")
+        with open(finders.find("js/dashboard.js"), encoding="utf-8") as handle:
+            js = handle.read()
+        self.assertIn("/cloud/google/picker-token/", js)
+        self.assertNotIn("initTokenClient", js)
+
     def test_google_import_copies_picked_file_for_same_account(self):
         self.fake.metadata["picked-1"] = {
             "id": "picked-1",

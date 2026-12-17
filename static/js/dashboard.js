@@ -906,7 +906,7 @@ async function importMaterialFromDrive(e, topicId, topicCard) {
     showInstantToast("Connect Google Drive first (Profile → Google Drive).", "error");
     return;
   }
-  if (!window.GOOGLE_CLIENT_ID || !window.GOOGLE_PICKER_API_KEY || !window.GOOGLE_PICKER_APP_ID) {
+  if (!window.GOOGLE_PICKER_API_KEY || !window.GOOGLE_PICKER_APP_ID) {
     showInstantToast("Google Drive import isn't configured on this server yet.", "error");
     return;
   }
@@ -917,70 +917,66 @@ async function importMaterialFromDrive(e, topicId, topicCard) {
     if (btn) { btn.disabled = false; btn.textContent = origText; }
   };
   if (btn) { btn.disabled = true; btn.textContent = "Opening Drive…"; }
-  const tokenClient = window.google.accounts.oauth2.initTokenClient({
-    client_id: window.GOOGLE_CLIENT_ID,
-    scope: "https://www.googleapis.com/auth/drive.file",
-    callback: async (tokenResponse) => {
-      if (!tokenResponse || tokenResponse.error) {
-        showInstantToast("Google sign-in was cancelled.", "error");
+  let tokenResponse;
+  try {
+    // The Drive account is already connected server-side; ask StudyHub for
+    // a short-lived drive.file token instead of starting a second Google
+    // Identity Services popup (which can stall on accounts.google.com/gsi/transform).
+    tokenResponse = await api("/cloud/google/picker-token/", { method: "POST" });
+    if (!tokenResponse || !tokenResponse.access_token) {
+      throw new Error("Could not get Google Drive access. Reconnect Google Drive and try again.");
+    }
+    await loadPickerApi();
+  } catch (err) {
+    showInstantToast(err.message, "error");
+    finish();
+    return;
+  }
+  const picker = new window.google.picker.PickerBuilder()
+    .setOAuthToken(tokenResponse.access_token)
+    .setDeveloperKey(window.GOOGLE_PICKER_API_KEY)
+    // Required for the drive.file scope: identifies the Cloud project
+    // so files picked here become accessible to this app.
+    .setAppId(window.GOOGLE_PICKER_APP_ID)
+    .addView(window.google.picker.ViewId.DOCS)
+    .setCallback(async (data) => {
+      if (!data || data.action !== window.google.picker.Action.PICKED) {
         finish();
         return;
       }
+      const ids = (data.docs || []).map((d) => d.id).filter(Boolean);
+      if (!ids.length) { finish(); return; }
+      if (btn) btn.textContent = "Importing…";
       try {
-        await loadPickerApi();
+        const result = await api("/cloud/google/import/", {
+          method: "POST",
+          headers: { ...opts_headers(), "Content-Type": "application/json" },
+          body: JSON.stringify({ topic_id: topicId, file_ids: ids }),
+        });
+        const created = result.created || [];
+        created.forEach((m) => {
+          if (ul) {
+            const empty = ul.querySelector(".muted");
+            if (empty && empty.textContent.includes("No files")) empty.remove();
+            ul.appendChild(materialListItem(m, topicId, topicCard));
+          }
+        });
+        if (countBadge && created.length) {
+          const match = countBadge.textContent.match(/\d+/);
+          const next = (match ? parseInt(match[0], 10) : 0) + created.length;
+          countBadge.textContent = `${next} file${next === 1 ? "" : "s"}`;
+        }
+        (result.errors || []).forEach((msg) => showInstantToast(msg, "error"));
+        if (created.length) showInstantToast(created.length === 1 ? "File imported from Drive ✓" : `${created.length} files imported from Drive ✓`);
+        syncDashboardCheckboxes();
       } catch (err) {
-        showInstantToast(err.message, "error");
+        showInstantToast(`Import failed: ${err.message}`, "error");
+      } finally {
         finish();
-        return;
       }
-      const picker = new window.google.picker.PickerBuilder()
-        .setOAuthToken(tokenResponse.access_token)
-        .setDeveloperKey(window.GOOGLE_PICKER_API_KEY)
-        // Required for the drive.file scope: identifies the Cloud project
-        // so files picked here become accessible to this app.
-        .setAppId(window.GOOGLE_PICKER_APP_ID)
-        .addView(window.google.picker.ViewId.DOCS)
-        .setCallback(async (data) => {
-          if (!data || data.action !== window.google.picker.Action.PICKED) {
-            finish();
-            return;
-          }
-          const ids = (data.docs || []).map((d) => d.id).filter(Boolean);
-          if (!ids.length) { finish(); return; }
-          if (btn) btn.textContent = "Importing…";
-          try {
-            const result = await api("/cloud/google/import/", {
-              method: "POST",
-              headers: { ...opts_headers(), "Content-Type": "application/json" },
-              body: JSON.stringify({ topic_id: topicId, file_ids: ids }),
-            });
-            const created = result.created || [];
-            created.forEach((m) => {
-              if (ul) {
-                const empty = ul.querySelector(".muted");
-                if (empty && empty.textContent.includes("No files")) empty.remove();
-                ul.appendChild(materialListItem(m, topicId, topicCard));
-              }
-            });
-            if (countBadge && created.length) {
-              const match = countBadge.textContent.match(/\d+/);
-              const next = (match ? parseInt(match[0], 10) : 0) + created.length;
-              countBadge.textContent = `${next} file${next === 1 ? "" : "s"}`;
-            }
-            (result.errors || []).forEach((msg) => showInstantToast(msg, "error"));
-            if (created.length) showInstantToast(created.length === 1 ? "File imported from Drive ✓" : `${created.length} files imported from Drive ✓`);
-            syncDashboardCheckboxes();
-          } catch (err) {
-            showInstantToast(`Import failed: ${err.message}`, "error");
-          } finally {
-            finish();
-          }
-        })
-        .build();
-      picker.setVisible(true);
-    },
-  });
-  tokenClient.requestAccessToken();
+    })
+    .build();
+  picker.setVisible(true);
 }
 
 async function uploadMaterial(e, topicId) {

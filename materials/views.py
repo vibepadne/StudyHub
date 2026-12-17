@@ -1126,6 +1126,40 @@ def google_upload_complete(request):
 
 @login_required
 @require_POST
+def google_picker_token(request):
+    """Mint a short-lived Drive access token for the Google Picker.
+
+    The Drive account is already connected through the server-side OAuth
+    flow, so the browser does not need to run Google Identity Services again
+    (which can hang on accounts.google.com/gsi/transform). The token has only
+    the ``drive.file`` scope and is returned only to the signed-in owner with
+    caching disabled.
+    """
+    account = _cloud_account_for(request.user)
+    if account is None:
+        return JsonResponse(
+            {"error": "Connect Google Drive first (Profile -> Google Drive)."},
+            status=400,
+        )
+    try:
+        access_token = account.get_access_token()
+    except GoogleDriveError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+    if not access_token:
+        return JsonResponse(
+            {
+                "error": "Couldn't get a Google Drive token. Reconnect Google "
+                "Drive from your profile and try again."
+            },
+            status=502,
+        )
+    response = JsonResponse({"access_token": access_token})
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@login_required
+@require_POST
 def google_import(request):
     """Import files the user picked in the Google Picker into a topic."""
     data = _json_body(request)
