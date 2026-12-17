@@ -68,6 +68,334 @@ input[type="submit"]:disabled {
   transform: translateY(1px);
 }
 
+/* --------------------------------------------------------------------------
+   1b. Subject page: unified upload / import panel
+   -------------------------------------------------------------------------- */
+
+.topic-add-panel {
+  display: grid;
+  gap: 0.55rem;
+  margin-top: 0.15rem;
+  padding: 0.8rem;
+  border: 1px solid var(--ui-line);
+  border-radius: 10px;
+  background: var(--ui-surface-2);
+}
+
+.topic-add-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 0.85rem;
+  padding-bottom: 0.1rem;
+}
+
+.topic-add-label {
+  color: var(--ui-text);
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.topic-add-hint,
+.topic-import-hint {
+  color: var(--ui-muted);
+  font-size: 0.8rem;
+  line-height: 1.35;
+}
+
+.topic-add-panel .form-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  box-sizing: border-box;
+}
+
+.topic-add-panel .form-row > * {
+  min-width: 0;
+}
+
+.topic-add-panel .drive-picker-form {
+  grid-template-columns: minmax(0, 1fr) max-content;
+}
+
+.topic-add-panel .form-row input[type="file"],
+.topic-add-panel .form-row input[type="text"],
+.topic-add-panel .form-row input[type="url"] {
+  width: 100%;
+  height: 38px;
+  min-height: 38px;
+  margin: 0;
+  padding: 0 0.7rem;
+  box-sizing: border-box;
+  font-size: 0.86rem;
+  line-height: 1.2;
+}
+
+.topic-add-panel .form-row input[type="file"] {
+  padding: 0.2rem 0.35rem;
+  font-size: 0.8rem;
+}
+
+.topic-add-panel .form-row input[type="file"]::file-selector-button {
+  height: 28px;
+  margin-right: 0.55rem;
+  padding: 0 0.65rem;
+  border-radius: 6px;
+  font-size: 0.78rem;
+}
+
+.topic-add-panel .form-row .btn {
+  height: 38px;
+  min-height: 38px;
+  padding: 0 0.9rem;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+@media (max-width: 768px) {
+  .topic-add-panel {
+    gap: 0.6rem;
+    padding: 0.7rem;
+  }
+
+  .topic-add-panel .form-row,
+  .topic-add-panel .drive-picker-form {
+    grid-template-columns: 1fr;
+    align-items: stretch;
+    gap: 0.45rem;
+  }
+
+  .topic-add-panel .form-row input[type="file"],
+  .topic-add-panel .form-row input[type="text"],
+  .topic-add-panel .form-row input[type="url"] {
+    height: 44px;
+    min-height: 44px;
+  }
+
+  .topic-add-panel .form-row input[type="text"],
+  .topic-add-panel .form-row input[type="url"] {
+    font-size: 16px;
+  }
+
+  .topic-add-panel .form-row input[type="file"] {
+    padding: 0.2rem 0.35rem;
+    font-size: 0.82rem;
+  }
+
+  .topic-add-panel .form-row input[type="file"]::file-selector-button {
+    height: 32px;
+  }
+
+  .topic-add-panel .form-row .btn {
+    width: 100%;
+    height: 44px;
+    min-height: 44px;
+    font-size: 0.88rem;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   1c. Viewer: "Share in Drive" popover
+   -------------------------------------------------------------------------- */
+
+.material-actions .drive-share {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.material-actions .drive-share > summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  height: 34px;
+  padding: 0 0.72rem;
+  border: 1px solid var(--ui-line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ui-text);
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.material-actions .drive-share > summary::-webkit-details-marker {
+  display: none;
+}
+
+.material-actions .drive-share > summary::after {
+  content: "";
+  width: 0.36rem;
+  height: 0.36rem;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-1px) rotate(45deg);
+  transition: transform 0.15s ease;
+  opacity: 0.75;
+}
+
+.material-actions .drive-share[open] > summary::after {
+  transform: translateY(2px) rotate(-135deg);
+}
+
+.material-actions .drive-share > summary:hover,
+.material-actions .drive-share[open] > summary {
+  background: var(--ui-surface-2);
+  border-color: var(--ui-line-strong);
+  color: var(--ui-text);
+}
+
+.material-actions .drive-share > summary:focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 2px;
+}
+
+.drive-share-panel {
+  position: absolute;
+  top: calc(100% + 0.5rem);
+  right: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  width: min(330px, calc(100vw - 2rem));
+  padding: 0.95rem;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: 12px;
+  background: var(--ui-surface);
+  color: var(--ui-text);
+  box-shadow: var(--shadow-lift);
+  text-align: left;
+}
+
+.drive-share-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.drive-share-help {
+  margin: -0.25rem 0 0;
+  line-height: 1.45;
+}
+
+.drive-share-url {
+  display: block;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--ui-line);
+  border-radius: 8px;
+  background: var(--ui-surface-2);
+  color: var(--ui-accent);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+
+.drive-share-url:hover {
+  text-decoration: underline;
+}
+
+.drive-share-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  margin: 0;
+}
+
+.drive-share-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  color: var(--ui-text);
+  font-size: 0.78rem;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.drive-share-field input,
+.drive-share-field select {
+  width: 100%;
+  min-height: 38px;
+  padding: 0.45rem 0.65rem;
+  box-sizing: border-box;
+  font-size: 0.86rem;
+  font-weight: 400;
+}
+
+.drive-share-field input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.drive-share-check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--ui-text);
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.drive-share-check input {
+  flex: 0 0 auto;
+}
+
+.drive-share-panel .btn {
+  min-height: 38px;
+}
+
+.drive-share-panel .btn-block {
+  margin-top: 0;
+}
+
+@media (max-width: 768px) {
+  .material-actions .drive-share {
+    flex: 1 1 100%;
+  }
+
+  .material-actions .drive-share > summary {
+    height: 38px;
+    min-height: 38px;
+  }
+
+  .drive-share-panel {
+    position: static;
+    width: 100%;
+    margin-top: 0.55rem;
+    padding: 0.85rem;
+    box-sizing: border-box;
+  }
+
+  .drive-share-field input,
+  .drive-share-field select {
+    min-height: 44px;
+    font-size: 16px;
+  }
+}
+
 [aria-busy="true"] {
   cursor: progress;
 }

@@ -395,12 +395,10 @@ async function openSubject(subject, updateUrl = true) {
   document.getElementById("btn-new-subject").classList.add("hidden");
   document.getElementById("subject-form").classList.add("hidden");
   document.getElementById("subject-panel").classList.remove("hidden");
-  document.getElementById("access-panel").classList.add("hidden");
 
   document.getElementById("panel-title").textContent = subject.name;
   document.getElementById("panel-meta").textContent = `Class: ${subject.class_level}`;
   document.getElementById("open-viewer").href = `/viewer/subject/${subject.id}/`;
-  document.getElementById("share-subject").href = `/share/subject/${subject.id}/`;
 
   await loadTopics(subject.id);
 }
@@ -461,93 +459,6 @@ async function submitRename(e) {
     closeRenameForm();
   } catch (err) {
     alert("Edit failed: " + err.message);
-  }
-}
-
-async function loadAccess(subjectId) {
-  const list = document.getElementById("access-list");
-  const search = document.getElementById("access-search");
-  search.value = "";
-  list.innerHTML = '<p class="muted">Loading…</p>';
-  let people;
-  try {
-    people = await api(`${API}/subjects/${subjectId}/access/`);
-  } catch (err) {
-    list.innerHTML = '<p class="muted">Could not load the access list.</p>';
-    return;
-  }
-  state.accessPeople = people;
-  state.accessSubjectId = subjectId;
-  renderAccessList();
-}
-
-function renderAccessList() {
-  const list = document.getElementById("access-list");
-  const q = document.getElementById("access-search").value.trim().toLowerCase();
-  const all = state.accessPeople || [];
-  list.innerHTML = "";
-  if (!all.length) {
-    list.innerHTML =
-      '<p class="muted">Nobody has access yet. Click Share to invite someone.</p>';
-    return;
-  }
-  const filtered = q
-    ? all.filter((p) =>
-        `${p.full_name} ${p.username}`.toLowerCase().includes(q)
-      )
-    : all;
-  if (!filtered.length) {
-    list.innerHTML = `<p class="muted">No one matches that search.</p>`;
-    return;
-  }
-  filtered.forEach((p) => {
-    const displayName = p.full_name || p.username;
-    const avatar = p.avatar
-      ? `<img class="user-avatar" src="${esc(p.avatar)}" alt="">`
-      : `<span class="user-avatar user-avatar-fallback">${esc(displayName.charAt(0).toUpperCase())}</span>`;
-    const row = document.createElement("div");
-    row.className = "share-row card";
-    row.innerHTML = `
-      <div class="share-main">
-        ${avatar}
-        <strong>${esc(displayName)}</strong>
-        <span class="muted">@${esc(p.username)}</span>
-        <span class="badge">${p.kind === "subject" ? "whole subject" : p.kind === "material" ? `document: ${esc(p.material_title || "")}` : `topic: ${esc(p.topic_name)}`}</span>
-        ${p.has_password ? '<span class="badge badge-lock">&#128274;</span>' : ""}
-        <span class="muted">${esc(p.shared_at)}</span>
-      </div>
-      <div class="share-actions">
-        <button class="btn btn-danger btn-sm" type="button">Revoke</button>
-      </div>`;
-    row.querySelector(".btn-danger").addEventListener("click", async () => {
-      if (!confirm(`Revoke ${displayName}'s (@${p.username}) access?`)) return;
-      try {
-        const res = await fetch(`/shared/${p.share_id}/revoke/`, {
-          method: "POST",
-          credentials: "same-origin",
-          headers: {
-            "X-CSRFToken": getCookie("csrftoken"),
-            "X-Requested-With": "fetch",
-          },
-        });
-        if (!res.ok) throw new Error(res.statusText);
-        await loadAccess(state.accessSubjectId);
-      } catch (err) {
-        alert("Revoke failed: " + err.message);
-      }
-    });
-    list.appendChild(row);
-  });
-}
-
-function toggleAccess() {
-  const panel = document.getElementById("access-panel");
-  if (!state.currentSubject) return;
-  if (panel.classList.contains("hidden")) {
-    panel.classList.remove("hidden");
-    loadAccess(state.currentSubject.id);
-  } else {
-    panel.classList.add("hidden");
   }
 }
 
@@ -1180,8 +1091,6 @@ document.getElementById("rename-cancel").addEventListener("click", closeRenameFo
 document.getElementById("rename-input").addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeRenameForm();
 });
-document.getElementById("access-search").addEventListener("input", renderAccessList);
-document.getElementById("access-subject").addEventListener("click", toggleAccess);
 const settingsTrigger = document.getElementById("subject-settings");
 const settingsMenu = document.getElementById("subject-settings-menu");
 function closeSettingsMenu() {

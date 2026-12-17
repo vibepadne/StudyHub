@@ -3287,7 +3287,8 @@ class GoogleDriveTests(TestCase):
     def test_dashboard_profile_and_viewer_show_drive_ui(self):
         self.client.force_login(self.sender)
         dashboard = self.client.get(reverse("dashboard"))
-        self.assertContains(dashboard, "Upload to Drive")
+        self.assertContains(dashboard, ">Upload</button>")
+        self.assertNotContains(dashboard, "Upload to Drive")
         self.assertContains(dashboard, "Import from Google Drive")
         self.assertContains(dashboard, "GOOGLE_DRIVE_CONNECTED = true")
         profile = self.client.get(reverse("profile"))

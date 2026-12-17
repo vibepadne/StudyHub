@@ -82,26 +82,10 @@
         </button>
         <div id="subject-settings-menu" class="subject-settings-menu hidden" role="menu">
           <button type="button" id="rename-subject" class="settings-menu-item" role="menuitem">Edit</button>
-          <button type="button" id="access-subject" class="settings-menu-item" role="menuitem">Access</button>
-          <a href="#" id="share-subject" class="settings-menu-item" role="menuitem">Share</a>
         </div>
       </div>
     </div>
   </div>
-
-  <section id="access-panel" class="card access-panel hidden">
-    <h3>People with access</h3>
-    <p class="muted small-access-hint">Everyone who can open this subject, including topic-level shares. Revoke anyone individually.</p>
-    <div class="access-search-wrap">
-      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/>
-        <path d="M16.5 16.5 21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-      </svg>
-      <input type="search" id="access-search" class="access-search"
-             placeholder="Search by name or @username…" maxlength="100" autocomplete="off">
-    </div>
-    <div id="access-list"></div>
-  </section>
 
   <form id="topic-form" class="card form-row">
     {% csrf_token %}
@@ -123,22 +107,29 @@
       <span class="badge topic-count"></span>
     </div>
     <ul class="material-list"></ul>
-    <form class="upload-form form-row">
-      {% csrf_token %}
-      <input type="file" name="file" required multiple accept=".pdf,.png,.jpg,.jpeg,.gif,.webp,.bmp,.svg,.doc,.docx,.txt,.rtf,.odt,.ppt,.pptx,.odp">
-      <input type="text" name="title" placeholder="Title (optional)" maxlength="200">
-      <button type="submit" class="btn btn-primary btn-sm">Upload to Drive</button>
-    </form>
-    <form class="drive-picker-form form-row">
-      {% csrf_token %}
-      <button type="submit" class="btn btn-ghost btn-sm">Import from Google Drive</button>
-    </form>
-    <form class="url-upload-form form-row">
-      {% csrf_token %}
-      <input type="url" name="url" placeholder="Paste a file link — https://example.com/notes.pdf" inputmode="url" autocomplete="off">
-      <input type="text" name="title" placeholder="Title (optional)" maxlength="200">
-      <button type="submit" class="btn btn-ghost btn-sm">Import from link</button>
-    </form>
+    <div class="topic-add-panel">
+      <div class="topic-add-head">
+        <span class="topic-add-label">Add material</span>
+        <span class="topic-add-hint">Upload a file, or import one from Drive or a link.</span>
+      </div>
+      <form class="upload-form form-row">
+        {% csrf_token %}
+        <input type="file" name="file" required multiple accept=".pdf,.png,.jpg,.jpeg,.gif,.webp,.bmp,.svg,.doc,.docx,.txt,.rtf,.odt,.ppt,.pptx,.odp">
+        <input type="text" name="title" placeholder="Title (optional)" maxlength="200">
+        <button type="submit" class="btn btn-primary btn-sm">Upload</button>
+      </form>
+      <form class="drive-picker-form form-row">
+        {% csrf_token %}
+        <span class="topic-import-hint">Already in Google Drive? Import it without uploading again.</span>
+        <button type="submit" class="btn btn-ghost btn-sm">Import from Google Drive</button>
+      </form>
+      <form class="url-upload-form form-row">
+        {% csrf_token %}
+        <input type="url" name="url" placeholder="Paste a file link — https://example.com/notes.pdf" inputmode="url" autocomplete="off">
+        <input type="text" name="title" placeholder="Title (optional)" maxlength="200">
+        <button type="submit" class="btn btn-ghost btn-sm">Import from link</button>
+      </form>
+    </div>
   </div>
 </template>
 {% endblock %}
@@ -155,5 +146,5 @@
   window.INITIAL_SUBJECT_ID = {{ initial_subject_id|default:"null" }};
 </script>
 <script src="https://apis.google.com/js/api.js"></script>
-<script src="{% static 'js/dashboard.js' %}?v=37"></script>
+<script src="{% static 'js/dashboard.js' %}?v=38"></script>
 {% endblock %}

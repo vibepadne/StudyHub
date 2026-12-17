@@ -43,6 +43,54 @@ document.querySelectorAll("[data-fullscreen]").forEach((btn) => {
   });
 });
 
+// Drive share popover: keep one open at a time, close it on outside click or
+// Escape, and skip the email field when "Anyone with the link" is selected.
+(function driveShareMenus() {
+  const menus = Array.from(document.querySelectorAll(".drive-share"));
+  if (!menus.length) return;
+
+  menus.forEach((details) => {
+    const form = details.querySelector(".drive-share-form");
+    if (!form) return;
+    const anyone = form.querySelector('input[name="anyone"]');
+    const email = form.querySelector('input[name="email"]');
+    if (!anyone || !email) return;
+    const sync = () => {
+      email.disabled = anyone.checked;
+      email.required = !anyone.checked;
+      if (anyone.checked) email.value = "";
+    };
+    anyone.addEventListener("change", sync);
+    sync();
+  });
+
+  menus.forEach((details) => {
+    details.addEventListener("toggle", () => {
+      if (!details.open) return;
+      menus.forEach((other) => {
+        if (other !== details) other.open = false;
+      });
+    });
+  });
+
+  document.addEventListener("click", (event) => {
+    if (event.target.closest(".drive-share")) return;
+    menus.forEach((details) => {
+      if (details.open) details.open = false;
+    });
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    menus.forEach((details) => {
+      if (!details.open) return;
+      details.open = false;
+      const summary = details.querySelector("summary");
+      if (summary) summary.focus();
+    });
+  });
+})();
+
 document.querySelectorAll(".txt-viewer").forEach(async (el) => {
   try {
     const res = await fetch(el.dataset.src, { credentials: "same-origin" });
