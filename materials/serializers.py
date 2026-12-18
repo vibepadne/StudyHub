@@ -67,4 +67,13 @@ class SubjectSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Subject
-        fields = ["id", "name", "class_level", "color", "topic_count", "material_count"]
+        fields = [
+            "id",
+            "name",
+            "class_level",
+            "color",
+            "order",
+            "topic_count",
+            "material_count",
+        ]
+        read_only_fields = ["order"]

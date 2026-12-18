@@ -10,7 +10,8 @@ from django.contrib.auth import login as auth_login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
 from django.core.exceptions import RequestDataTooBig
-from django.db.models import Count, Prefetch, Q
+from django.db import transaction
+from django.db.models import Count, Max, Prefetch, Q
 from django.conf import settings as dj_settings
 from django.http import FileResponse, Http404, JsonResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -19,8 +20,8 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 from rest_framework import viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied
-from rest_framework.parsers import FormParser, MultiPartParser
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 
 from . import ai
@@ -168,10 +169,47 @@ class SubjectViewSet(viewsets.ModelViewSet):
                 topic_count=Count("topics", distinct=True),
                 material_count=Count("topics__materials", distinct=True),
             )
+            .order_by("order", "class_level", "name")
         )
 
     def perform_create(self, serializer):
-        serializer.save(owner=self.request.user)
+        next_order = (
+            Subject.objects.filter(owner=self.request.user).aggregate(
+                highest=Max("order")
+            )["highest"]
+            or 0
+        )
+        # A brand-new subject lands at the end of the owner's custom order.
+        serializer.save(owner=self.request.user, order=next_order + 1)
+
+    @action(detail=False, methods=["post"])
+    def reorder(self, request):
+        """Persist a full dashboard ordering of the user's subjects."""
+        raw = request.data.get("order")
+        if not isinstance(raw, list):
+            return Response(
+                {"order": ["Provide an ordered list of subject ids."]}, status=400
+            )
+        try:
+            ids = [int(value) for value in raw]
+        except (TypeError, ValueError):
+            return Response(
+                {"order": ["Subject ids must be whole numbers."]}, status=400
+            )
+        subjects = list(Subject.objects.filter(owner=request.user))
+        by_id = {subject.id: subject for subject in subjects}
+        if len(ids) != len(set(ids)) or set(ids) != set(by_id):
+            return Response(
+                {"order": ["Order must include each of your subjects exactly once."]},
+                status=400,
+            )
+        with transaction.atomic():
+            for position, subject_id in enumerate(ids):
+                subject = by_id[subject_id]
+                if subject.order != position:
+                    subject.order = position
+                    subject.save(update_fields=["order"])
+        return Response({"order": ids})
 
     def perform_update(self, serializer):
         subject = serializer.save()
@@ -286,7 +324,7 @@ class TopicViewSet(viewsets.ModelViewSet):
 
 class MaterialViewSet(viewsets.ModelViewSet):
     serializer_class = MaterialSerializer
-    parser_classes = [MultiPartParser, FormParser]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def get_queryset(self):
         qs = Material.objects.filter(owner=self.request.user).select_related(
@@ -331,6 +369,80 @@ class MaterialViewSet(viewsets.ModelViewSet):
         )
         instance = _create_cloud_material(topic, self.request.user, account, meta, title=title)
         serializer.instance = instance
+
+    def perform_update(self, serializer):
+        instance = serializer.instance
+        new_topic = serializer.validated_data.get("topic", instance.topic)
+        if new_topic.subject.owner_id != self.request.user.id:
+            raise PermissionDenied("Not your topic.")
+        moving = new_topic.pk != instance.topic_id
+        if moving and new_topic.subject_id != instance.topic.subject_id:
+            raise ValidationError(
+                {
+                    "topic": [
+                        "Documents can only be moved to another topic in the same subject."
+                    ]
+                }
+            )
+        if moving and instance.is_cloud:
+            # Keep the Drive folder in sync with the new topic. If Drive
+            # refuses the move, leave the database unchanged so the UI's
+            # rollback matches what was actually stored.
+            account = instance.cloud_account or _cloud_account_for(instance.owner)
+            if account is None:
+                raise ValidationError(
+                    {
+                        "topic": [
+                            "Connect Google Drive before moving this document."
+                        ]
+                    }
+                )
+            try:
+                destination_folder = ensure_topic_folder(new_topic)
+                client = drive_client_for(account)
+                file_ids = [
+                    file_id
+                    for file_id in (
+                        instance.external_file_id,
+                        instance.converted_external_file_id,
+                    )
+                    if file_id
+                ]
+                moved = []
+                try:
+                    for file_id in file_ids:
+                        client.move_file(file_id, destination_folder)
+                        moved.append(file_id)
+                except Exception:
+                    old_folder = instance.topic.google_folder_id
+                    if old_folder:
+                        for file_id in moved:
+                            try:
+                                client.move_file(file_id, old_folder)
+                            except Exception:
+                                logger.warning(
+                                    "Could not roll back Drive move for material %s",
+                                    instance.pk,
+                                    exc_info=True,
+                                )
+                    raise
+            except GoogleDriveError as exc:
+                raise ValidationError({"topic": [str(exc)]})
+            except ValidationError:
+                raise
+            except Exception:
+                logger.warning(
+                    "Could not move Drive files for material %s", instance.pk,
+                    exc_info=True,
+                )
+                raise ValidationError(
+                    {
+                        "topic": [
+                            "Could not move this document in Google Drive. Try again."
+                        ]
+                    }
+                )
+        serializer.save()
 
     def perform_destroy(self, instance):
         _delete_cloud_files(instance)

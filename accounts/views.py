@@ -128,7 +128,9 @@ def home(request):
 def dashboard(request, subject_id=None):
     if not request.user.is_authenticated:
         return redirect("login")
-    subjects = Subject.objects.filter(owner=request.user).order_by("class_level", "name")
+    subjects = Subject.objects.filter(owner=request.user).order_by(
+        "order", "class_level", "name"
+    )
     # Annotate counts for server-side fallback rendering
     from django.db.models import Count
     subjects = subjects.annotate(topic_count=Count("topics", distinct=True), material_count=Count("topics__materials", distinct=True))

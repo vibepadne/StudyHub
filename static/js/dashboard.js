@@ -12,17 +12,33 @@ const DRIVE_UPLOAD_CHUNK_BYTES = Number(window.DRIVE_UPLOAD_CHUNK_BYTES || 0) ||
 const state = {
   subjects: [],
   currentSubject: null,
+  draggedMaterial: null,
+  draggedSubject: null,
 };
+let subjectDragJustEnded = 0;
+let subjectOrderSaving = false;
 
 function getBubbleSelection() {
   try {
     const saved = JSON.parse(localStorage.getItem("studyhub:bubble-selection") || "null");
-    if (saved && Array.isArray(saved.topics)) return {topics: saved.topics.map(Number), materials: (saved.materials || []).map(Number)};
-    return {topics: (saved || []).map(Number), materials: []};
-  } catch (err) { return {topics: [], materials: []}; }
+    if (saved && Array.isArray(saved.topics)) {
+      return {
+        topics: saved.topics.map(Number),
+        materials: (saved.materials || []).map(Number),
+        subjects: (saved.subjects || []).map(Number),
+      };
+    }
+    return {topics: (saved || []).map(Number), materials: [], subjects: []};
+  } catch (err) { return {topics: [], materials: [], subjects: []}; }
 }
 function setBubbleSelection(selection) {
-  try { localStorage.setItem("studyhub:bubble-selection", JSON.stringify({topics: [...new Set(selection.topics)], materials: [...new Set(selection.materials)]})); } catch (err) {}
+  const prev = getBubbleSelection();
+  const next = {
+    topics: [...new Set((selection.topics ?? prev.topics).map(Number))],
+    materials: [...new Set((selection.materials ?? prev.materials).map(Number))],
+    subjects: [...new Set((selection.subjects ?? prev.subjects).map(Number))],
+  };
+  try { localStorage.setItem("studyhub:bubble-selection", JSON.stringify(next)); } catch (err) {}
   updateBubbleShare();
   syncDashboardCheckboxes();
   updateDashboardSelectionBar();
@@ -54,7 +70,7 @@ async function openDashboardCombined() {
   const dest = `/shared/combined/?${params.toString()}`;
   // Opening the combined viewer consumes the selection: clear it first so
   // the dashboard is not still ticked when the user comes back.
-  setBubbleSelection({ topics: [], materials: [] });
+  setBubbleSelection({ topics: [], materials: [], subjects: [] });
   try { window.__studyhubArmReturn && window.__studyhubArmReturn(dest); } catch (e) {}
   window.location.href = dest;
 }
@@ -71,20 +87,23 @@ function updateDashboardSelectionBar() {
   const deleteBtn = document.getElementById("dashboard-delete-action");
   if (!bar || !countEl) return;
   const sel = getBubbleSelection();
-  const count = sel.topics.length + sel.materials.length;
+  const docCount = sel.topics.length + sel.materials.length;
+  const count = docCount + sel.subjects.length;
   const hasSelection = count > 0;
-  const hasDocs = sel.materials.length > 0 || sel.topics.length > 0;
+  const hasDocs = docCount > 0;
   bar.classList.toggle("hidden", !hasSelection);
   countEl.textContent = String(count);
   if (openBtn) {
     openBtn.classList.toggle("hidden", !hasDocs);
     openBtn.disabled = !hasDocs;
   }
-  if (shareBtn) shareBtn.classList.toggle("hidden", !hasSelection);
+  // Empty subjects can be deleted/cleared, but not shared or opened in the
+  // combined viewer because they contain no topics or documents.
+  if (shareBtn) shareBtn.classList.toggle("hidden", !hasDocs);
   if (deleteBtn) deleteBtn.classList.toggle("hidden", !hasSelection);
   // Update share href
   if (shareBtn) {
-    if (hasSelection) shareBtn.href = `/share/bubble/?topics=${sel.topics.join(",")}&materials=${sel.materials.join(",")}`;
+    if (hasDocs) shareBtn.href = `/share/bubble/?topics=${sel.topics.join(",")}&materials=${sel.materials.join(",")}`;
     else shareBtn.removeAttribute("href");
   }
 }
@@ -93,6 +112,7 @@ function syncDashboardCheckboxes() {
   const sel = getBubbleSelection();
   const topicSet = new Set(sel.topics);
   const matSet = new Set(sel.materials);
+  const subjectSet = new Set(sel.subjects);
   document.querySelectorAll(".bubble-topic-select").forEach((cb) => {
     const tid = Number(cb.dataset.topicId);
     cb.checked = topicSet.has(tid);
@@ -116,6 +136,11 @@ function syncDashboardCheckboxes() {
   document.querySelectorAll(".subject-select-input").forEach((cb) => {
     const sid = Number(cb.dataset.subjectId);
     if (!sid) return;
+    if (cb.dataset.empty === "1") {
+      cb.checked = subjectSet.has(sid);
+      cb.indeterminate = false;
+      return;
+    }
     const topicsInSubject = Array.from(document.querySelectorAll(`.bubble-topic-select[data-subject-id="${sid}"]`)).map((c) => Number(c.dataset.topicId));
     const matsInSubject = Array.from(document.querySelectorAll(`.bubble-material-select[data-subject-id="${sid}"]`)).map((c) => Number(c.dataset.materialId));
     if (!topicsInSubject.length && !matsInSubject.length) return;
@@ -217,9 +242,18 @@ function buildSubjectCard(s) {
   const card = document.createElement("div");
   card.className = "subject-card";
   card.dataset.subjectId = s.id;
+  card.draggable = true;
+  const isEmptySubject = !(s.topic_count ?? 0) && !(s.material_count ?? 0);
   card.innerHTML = `
-    <label class="subject-select" title="Select all items in this subject">
-      <input type="checkbox" class="subject-select-input" data-subject-id="${s.id}" aria-label="Select all items in this subject">
+    <span class="subject-drag-handle" title="Drag to reorder subject" aria-hidden="true">
+      <svg viewBox="0 0 10 16" width="10" height="16" fill="currentColor" focusable="false">
+        <circle cx="2" cy="3" r="1.25"/><circle cx="8" cy="3" r="1.25"/>
+        <circle cx="2" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/>
+        <circle cx="2" cy="13" r="1.25"/><circle cx="8" cy="13" r="1.25"/>
+      </svg>
+    </span>
+    <label class="subject-select" title="${isEmptySubject ? "Select subject" : "Select all items in this subject"}">
+      <input type="checkbox" class="subject-select-input" data-subject-id="${s.id}" data-empty="${isEmptySubject ? "1" : "0"}" aria-label="${isEmptySubject ? `Select subject ${esc(s.name)}` : "Select all items in this subject"}">
     </label>
     <h3>${esc(s.name)}</h3>
     <p class="subject-meta">${esc(s.class_level)}</p>
@@ -229,9 +263,19 @@ function buildSubjectCard(s) {
   subjectSelect.addEventListener("change", async () => {
     subjectSelect.disabled = true;
     try {
+      const selection = getBubbleSelection();
+      if (isEmptySubject) {
+        // Empty subjects have no topics/documents to tick, so remember the
+        // subject itself; the selection bar then offers Delete and Clear.
+        if (subjectSelect.checked) {
+          setBubbleSelection({ ...selection, subjects: [...selection.subjects, s.id] });
+        } else {
+          setBubbleSelection({ ...selection, subjects: selection.subjects.filter((id) => id !== s.id) });
+        }
+        return;
+      }
       const topics = (await api(`${API}/topics/`)).filter((topic) => topic.subject === s.id);
       const materials = (await Promise.all(topics.map((topic) => api(`${API}/materials/?topic=${topic.id}`)))).flat();
-      const selection = getBubbleSelection();
       if (subjectSelect.checked) {
         setBubbleSelection({topics: [...selection.topics, ...topics.map((topic) => topic.id)], materials: [...selection.materials, ...materials.map((material) => material.id)]});
       } else {
@@ -252,7 +296,36 @@ function buildSubjectCard(s) {
       }
     } finally { subjectSelect.disabled = false; }
   });
-  card.addEventListener("click", () => openSubject(s));
+  const subjectDragHandle = card.querySelector(".subject-drag-handle");
+  if (subjectDragHandle) {
+    subjectDragHandle.addEventListener("click", (event) => event.stopPropagation());
+  }
+  card.addEventListener("dragstart", (event) => {
+    // Dragging the checkbox row should not pick up the whole subject card.
+    if (event.target.closest("input")) {
+      event.preventDefault();
+      return;
+    }
+    if (subjectOrderSaving) {
+      event.preventDefault();
+      return;
+    }
+    state.draggedSubject = { id: s.id, previousSubjects: [...state.subjects] };
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", `subject:${s.id}`);
+    setTimeout(() => card.classList.add("is-dragging"), 0);
+  });
+  card.addEventListener("dragend", () => {
+    state.draggedSubject = null;
+    card.classList.remove("is-dragging");
+    clearSubjectDropIndicators();
+    subjectDragJustEnded = Date.now();
+  });
+  card.addEventListener("click", () => {
+    // A drag finishes with a click in some browsers; don't open the subject.
+    if (Date.now() - subjectDragJustEnded < 300) return;
+    openSubject(s);
+  });
   // The card is a click target, so it must also work from the keyboard.
   card.tabIndex = 0;
   card.setAttribute("role", "button");
@@ -268,26 +341,16 @@ function buildSubjectCard(s) {
   return card;
 }
 
-// Subjects are listed by class then name (server ordering/dashboard query).
-// Inserting a created subject at that same sorted position means its card
-// lands exactly where a reload would have put it — no visible jump.
-function compareSubjects(a, b) {
-  return (
-    String(a.class_level || "").localeCompare(String(b.class_level || "")) ||
-    String(a.name || "").localeCompare(String(b.name || ""))
-  );
-}
-
+// Subjects are listed by the server in their owner-saved order, and a new
+// subject is appended at the end (its server-assigned order is max + 1).
 function insertSubjectSorted(subject) {
   let idx = state.subjects.findIndex((s) => s.id === subject.id);
   if (idx !== -1) {
     state.subjects[idx] = subject;
     return idx;
   }
-  idx = state.subjects.findIndex((s) => compareSubjects(subject, s) < 0);
-  if (idx === -1) idx = state.subjects.length;
-  state.subjects.splice(idx, 0, subject);
-  return idx;
+  state.subjects.push(subject);
+  return state.subjects.length - 1;
 }
 
 function insertSubjectCard(card, subject) {
@@ -327,6 +390,150 @@ function renderSubjects() {
   const initialId = Number(window.INITIAL_SUBJECT_ID || 0);
   const initialSubject = state.subjects.find((subject) => subject.id === initialId);
   if (initialSubject) openSubject(initialSubject, false);
+}
+
+function clearSubjectDropIndicators() {
+  document
+    .querySelectorAll(".subject-card.subject-drop-before, .subject-card.subject-drop-after")
+    .forEach((card) => card.classList.remove("subject-drop-before", "subject-drop-after"));
+}
+
+function syncSubjectsFromGrid() {
+  const grid = document.getElementById("subjects-grid");
+  if (!grid) return;
+  const byId = new Map(state.subjects.map((subject) => [subject.id, subject]));
+  state.subjects = Array.from(
+    grid.querySelectorAll(".subject-card:not(.optimistic-item)")
+  )
+    .map((card) => byId.get(Number(card.dataset.subjectId)))
+    .filter(Boolean);
+}
+
+function setupSubjectGridDragAndDrop() {
+  const grid = document.getElementById("subjects-grid");
+  if (!grid) return;
+  const dropTarget = (event) => {
+    const card = event.target?.closest?.(".subject-card:not(.optimistic-item)");
+    if (card && grid.contains(card)) return card;
+    // The pointer can also land in the small gap between cards. Resolve that
+    // to the nearest card so a drop in the gap still reorders in the drag
+    // direction instead of jumping to the end of the grid.
+    const draggedCard = state.draggedSubject
+      ? grid.querySelector(
+          `.subject-card[data-subject-id="${state.draggedSubject.id}"]`
+        )
+      : null;
+    const others = Array.from(
+      grid.querySelectorAll(".subject-card:not(.optimistic-item)")
+    ).filter((candidate) => candidate !== draggedCard);
+    if (!others.length) return null;
+    const rects = others.map((candidate) => ({
+      card: candidate,
+      rect: candidate.getBoundingClientRect(),
+    }));
+    const lowest = Math.max(...rects.map(({ rect }) => rect.bottom));
+    // Whitespace below every card is the "append at the end" zone.
+    if (event.clientY > lowest) return null;
+    let nearest = null;
+    let bestDistance = Infinity;
+    rects.forEach(({ card: candidate, rect }) => {
+      const dx = Math.max(rect.left - event.clientX, 0, event.clientX - rect.right);
+      const dy = Math.max(rect.top - event.clientY, 0, event.clientY - rect.bottom);
+      const distance = dx * dx + dy * dy;
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        nearest = candidate;
+      }
+    });
+    return nearest;
+  };
+  grid.addEventListener("dragover", (event) => {
+    if (!state.draggedSubject) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    clearSubjectDropIndicators();
+    const draggedCard = grid.querySelector(
+      `.subject-card[data-subject-id="${state.draggedSubject.id}"]`
+    );
+    const target = dropTarget(event);
+    if (!target || !draggedCard) return;
+    if (target === draggedCard) return;
+    const cards = Array.from(
+      grid.querySelectorAll(".subject-card:not(.optimistic-item)")
+    );
+    const draggedIndex = cards.indexOf(draggedCard);
+    const targetIndex = cards.indexOf(target);
+    // Direction-independent insertion: dropping on an earlier card puts the
+    // dragged card before it (up/left), dropping on a later card puts it
+    // after it (down/right). The whole target card is a valid drop zone.
+    target.classList.add(
+      targetIndex < draggedIndex ? "subject-drop-before" : "subject-drop-after"
+    );
+  });
+  grid.addEventListener("dragleave", (event) => {
+    if (!state.draggedSubject) return;
+    if (!grid.contains(event.relatedTarget)) clearSubjectDropIndicators();
+  });
+  grid.addEventListener("drop", (event) => {
+    const dragged = state.draggedSubject;
+    if (!dragged) return;
+    event.preventDefault();
+    const draggedCard = grid.querySelector(
+      `.subject-card[data-subject-id="${dragged.id}"]`
+    );
+    const target = dropTarget(event);
+    clearSubjectDropIndicators();
+    if (!draggedCard || target === draggedCard) return;
+    if (target) {
+      const cards = Array.from(
+        grid.querySelectorAll(".subject-card:not(.optimistic-item)")
+      );
+      const draggedIndex = cards.indexOf(draggedCard);
+      const targetIndex = cards.indexOf(target);
+      if (targetIndex < draggedIndex) {
+        grid.insertBefore(draggedCard, target);
+      } else {
+        grid.insertBefore(draggedCard, target.nextSibling);
+      }
+    } else {
+      grid.appendChild(draggedCard);
+    }
+    syncSubjectsFromGrid();
+    state.draggedSubject = null;
+    const orderChanged = state.subjects.some(
+      (subject, index) => subject.id !== dragged.previousSubjects[index]?.id
+    );
+    if (orderChanged) persistSubjectOrder(dragged.previousSubjects);
+  });
+}
+
+async function persistSubjectOrder(previousSubjects) {
+  subjectOrderSaving = true;
+  try {
+    await api(`${API}/subjects/reorder/`, {
+      method: "POST",
+      headers: { ...opts_headers(), "Content-Type": "application/json" },
+      body: JSON.stringify({ order: state.subjects.map((subject) => subject.id) }),
+    });
+    showInstantToast("Subject order saved");
+  } catch (err) {
+    state.subjects = previousSubjects;
+    const grid = document.getElementById("subjects-grid");
+    if (grid) {
+      const cardsById = new Map(
+        Array.from(grid.querySelectorAll(".subject-card:not(.optimistic-item)")).map(
+          (card) => [Number(card.dataset.subjectId), card]
+        )
+      );
+      state.subjects.forEach((subject) => {
+        const card = cardsById.get(subject.id);
+        if (card) grid.appendChild(card);
+      });
+    }
+    showInstantToast(`Could not save subject order: ${err.message}`, "error");
+  } finally {
+    subjectOrderSaving = false;
+  }
 }
 
 async function createSubject(e) {
@@ -498,6 +705,8 @@ function buildTopicCard(topic, materials) {
   const node = document.getElementById("tpl-topic").content.cloneNode(true);
   const topicCard = node.querySelector(".topic-card");
   topicCard.dataset.topicId = topic.id;
+  topicCard.dataset.subjectId = topic.subject;
+  setupTopicDropZone(topicCard, topic);
   const topicSelect = node.querySelector(".bubble-topic-select");
   topicSelect.dataset.topicId = topic.id;
   topicSelect.dataset.subjectId = topic.subject;
@@ -530,7 +739,7 @@ function buildTopicCard(topic, materials) {
   const ul = node.querySelector(".material-list");
   const mats = materials || [];
   if (!mats.length) {
-    ul.innerHTML = '<li class="muted">No files uploaded yet.</li>';
+    ul.innerHTML = '<li class="muted material-empty">No files uploaded yet.</li>';
   }
   mats.forEach((m) => {
     ul.appendChild(materialListItem(m, topic.id, topicCard));
@@ -670,9 +879,42 @@ async function addTopic(e) {
 // instead of reloading — and flicker/jump — the whole topics list.
 function materialListItem(m, topicId, topicCard) {
   const li = document.createElement("li");
+  li.className = "material-row";
+  li.draggable = true;
+  li.dataset.materialId = String(m.id);
+  li.dataset.materialTitle = m.title || "Document";
+  li.dataset.topicId = String(topicId);
+  li.dataset.subjectId = String(
+    m.subject_id || topicCard?.dataset.subjectId || state.currentSubject?.id || ""
+  );
   li.innerHTML = `
+    <span class="material-drag-handle" title="Drag to another topic" aria-hidden="true">
+      <svg viewBox="0 0 10 16" width="10" height="16" fill="currentColor" focusable="false">
+        <circle cx="2" cy="3" r="1.25"/><circle cx="8" cy="3" r="1.25"/>
+        <circle cx="2" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/>
+        <circle cx="2" cy="13" r="1.25"/><circle cx="8" cy="13" r="1.25"/>
+      </svg>
+    </span>
     <label class="bubble-material-check" title="Select document for Bubble Share"><input type="checkbox" class="bubble-material-select" aria-label="Select document"></label>
-    <a href="/viewer/topic/${topicId}/?material=${m.id}"><span class="file-chip">${esc(m.file_type)}</span> ${esc(m.title)}</a>`;
+    <a href="/viewer/topic/${topicId}/?material=${m.id}" draggable="false"><span class="file-chip">${esc(m.file_type)}</span> ${esc(m.title)}</a>`;
+  li.addEventListener("dragstart", (event) => {
+    // Read the current topic from the row itself: a document may be moved
+    // more than once without a reload, so the closure's original topicId
+    // would be stale and reject valid subsequent moves.
+    state.draggedMaterial = {
+      materialId: Number(li.dataset.materialId),
+      sourceTopicId: Number(li.dataset.topicId),
+      subjectId: li.dataset.subjectId,
+    };
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", `material:${li.dataset.materialId}`);
+    setTimeout(() => li.classList.add("is-dragging"), 0);
+  });
+  li.addEventListener("dragend", () => {
+    state.draggedMaterial = null;
+    li.classList.remove("is-dragging");
+    clearMaterialDropIndicators();
+  });
   const materialSelect = li.querySelector(".bubble-material-select");
   materialSelect.dataset.materialId = m.id;
   materialSelect.dataset.topicId = topicId;
@@ -697,6 +939,140 @@ function materialListItem(m, topicId, topicCard) {
     syncDashboardCheckboxes();
   });
   return li;
+}
+
+function clearMaterialDropIndicators() {
+  document
+    .querySelectorAll(".topic-card.material-drop-target")
+    .forEach((card) => card.classList.remove("material-drop-target"));
+}
+
+function setupTopicDropZone(topicCard, topic) {
+  const canAccept = () => {
+    const dragged = state.draggedMaterial;
+    if (!dragged) return false;
+    return (
+      Number(dragged.subjectId) === Number(topic.subject) &&
+      Number(dragged.sourceTopicId) !== Number(topic.id)
+    );
+  };
+  topicCard.addEventListener("dragenter", (event) => {
+    if (!canAccept()) return;
+    event.preventDefault();
+    topicCard.classList.add("material-drop-target");
+  });
+  topicCard.addEventListener("dragover", (event) => {
+    if (!canAccept()) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    topicCard.classList.add("material-drop-target");
+  });
+  topicCard.addEventListener("dragleave", (event) => {
+    if (!topicCard.contains(event.relatedTarget)) {
+      topicCard.classList.remove("material-drop-target");
+    }
+  });
+  topicCard.addEventListener("drop", (event) => {
+    if (!canAccept()) return;
+    event.preventDefault();
+    const dragged = { ...state.draggedMaterial };
+    topicCard.classList.remove("material-drop-target");
+    moveMaterialToTopic(dragged, topic);
+  });
+}
+
+function updateTopicFileCount(topicCard, delta) {
+  const badge = topicCard?.querySelector(".topic-count");
+  if (!badge) return;
+  const match = badge.textContent.match(/\d+/);
+  const current = match ? parseInt(match[0], 10) : 0;
+  const next = Math.max(0, current + delta);
+  badge.textContent = `${next} file${next === 1 ? "" : "s"}`;
+}
+
+function ensureMaterialEmptyState(topicCard) {
+  const ul = topicCard?.querySelector(".material-list");
+  if (!ul) return;
+  const rows = ul.querySelectorAll(".material-row");
+  const empty = ul.querySelector(".material-empty");
+  if (rows.length && empty) {
+    empty.remove();
+  } else if (!rows.length && !empty) {
+    const li = document.createElement("li");
+    li.className = "muted material-empty";
+    li.textContent = "No files uploaded yet.";
+    ul.appendChild(li);
+  }
+}
+
+async function moveMaterialToTopic(dragged, destinationTopic) {
+  const materialId = Number(dragged.materialId);
+  const sourceTopicId = Number(dragged.sourceTopicId);
+  const destinationTopicId = Number(destinationTopic.id);
+  if (!materialId || !sourceTopicId || sourceTopicId === destinationTopicId) return;
+  const sourceCard = document.querySelector(
+    `.topic-card[data-topic-id="${sourceTopicId}"]`
+  );
+  const destinationCard = document.querySelector(
+    `.topic-card[data-topic-id="${destinationTopicId}"]`
+  );
+  if (!sourceCard || !destinationCard) return;
+  if (Number(sourceCard.dataset.subjectId) !== Number(destinationCard.dataset.subjectId)) {
+    showInstantToast(
+      "Documents can only be moved between topics in the same subject.",
+      "error"
+    );
+    return;
+  }
+  const row = sourceCard.querySelector(
+    `.material-row[data-material-id="${materialId}"]`
+  );
+  const sourceList = sourceCard.querySelector(".material-list");
+  const destinationList = destinationCard.querySelector(".material-list");
+  if (!row || !sourceList || !destinationList) return;
+  const originalParent = row.parentNode;
+  const originalNextSibling = row.nextSibling;
+  const link = row.querySelector("a");
+  const originalHref = link?.getAttribute("href") || "";
+  const materialSelect = row.querySelector(".bubble-material-select");
+  const title =
+    row.dataset.materialTitle ||
+    row.querySelector("a")?.textContent.replace(/\s+/g, " ").trim() ||
+    "Document";
+
+  // Optimistically move the row so the drag feels instant; roll back on error.
+  destinationList.querySelector(".material-empty")?.remove();
+  destinationList.appendChild(row);
+  row.dataset.topicId = String(destinationTopicId);
+  if (materialSelect) materialSelect.dataset.topicId = String(destinationTopicId);
+  if (link) link.href = `/viewer/topic/${destinationTopicId}/?material=${materialId}`;
+  updateTopicFileCount(sourceCard, -1);
+  updateTopicFileCount(destinationCard, 1);
+  ensureMaterialEmptyState(sourceCard);
+  ensureMaterialEmptyState(destinationCard);
+
+  try {
+    await api(`${API}/materials/${materialId}/`, {
+      method: "PATCH",
+      headers: { ...opts_headers(), "Content-Type": "application/json" },
+      body: JSON.stringify({ topic: destinationTopicId }),
+    });
+    showInstantToast(`Moved "${title}" to ${destinationTopic.name}`);
+  } catch (err) {
+    if (originalNextSibling && originalNextSibling.parentNode === originalParent) {
+      originalParent.insertBefore(row, originalNextSibling);
+    } else {
+      originalParent.appendChild(row);
+    }
+    row.dataset.topicId = String(sourceTopicId);
+    if (materialSelect) materialSelect.dataset.topicId = String(sourceTopicId);
+    if (link) link.setAttribute("href", originalHref);
+    updateTopicFileCount(sourceCard, 1);
+    updateTopicFileCount(destinationCard, -1);
+    ensureMaterialEmptyState(sourceCard);
+    ensureMaterialEmptyState(destinationCard);
+    showInstantToast(`Could not move document: ${err.message}`, "error");
+  }
 }
 
 async function sendUploadChunk(sessionId, blob, offset) {
@@ -1137,17 +1513,21 @@ document.getElementById("bubble-share-action")?.addEventListener("click", (event
 });
 document.getElementById("bubble-delete-action")?.addEventListener("click", async () => {
   const selection = getBubbleSelection();
-  const count = selection.topics.length + selection.materials.length;
+  const count = selection.topics.length + selection.materials.length + selection.subjects.length;
   if (!count || !confirm(`Delete ${count} selected item${count === 1 ? "" : "s"}?`)) return;
   try {
     for (const id of selection.materials) await api(`${API}/materials/${id}/`, { method: "DELETE" });
     for (const id of selection.topics) await api(`${API}/topics/${id}/`, { method: "DELETE" });
-    setBubbleSelection({topics: [], materials: []});
-    if (state.currentSubject) await loadTopics(state.currentSubject.id);
+    for (const id of selection.subjects) await api(`${API}/subjects/${id}/`, { method: "DELETE" });
+    setBubbleSelection({topics: [], materials: [], subjects: []});
+    if (state.currentSubject) {
+      if (selection.subjects.includes(state.currentSubject.id)) backToSubjects();
+      else await loadTopics(state.currentSubject.id);
+    }
   } catch (err) { alert("Delete failed: " + err.message); }
 });
 document.getElementById("bubble-clear-action")?.addEventListener("click", () => {
-  setBubbleSelection({topics: [], materials: []});
+  setBubbleSelection({topics: [], materials: [], subjects: []});
   document.querySelectorAll(".bubble-topic-select, .bubble-material-select, .subject-select-input").forEach((input) => { input.checked = false; input.indeterminate = false; });
 });
 document.getElementById("bubble-open-combined")?.addEventListener("click", (e) => {
@@ -1165,18 +1545,23 @@ document.getElementById("dashboard-share-action")?.addEventListener("click", (e)
 });
 document.getElementById("dashboard-delete-action")?.addEventListener("click", async () => {
   const sel = getBubbleSelection();
-  const count = sel.topics.length + sel.materials.length;
+  const count = sel.topics.length + sel.materials.length + sel.subjects.length;
   if (!count || !confirm(`Delete ${count} selected item${count === 1 ? "" : "s"}?`)) return;
   try {
     for (const id of sel.materials) await api(`${API}/materials/${id}/`, { method: "DELETE" });
     for (const id of sel.topics) await api(`${API}/topics/${id}/`, { method: "DELETE" });
-    setBubbleSelection({topics: [], materials: []});
-    if (state.currentSubject) await loadTopics(state.currentSubject.id);
+    for (const id of sel.subjects) await api(`${API}/subjects/${id}/`, { method: "DELETE" });
+    const deletedSubjectIds = new Set(sel.subjects);
+    setBubbleSelection({topics: [], materials: [], subjects: []});
+    if (state.currentSubject) {
+      if (deletedSubjectIds.has(state.currentSubject.id)) backToSubjects();
+      else await loadTopics(state.currentSubject.id);
+    }
     await loadSubjects();
   } catch (err) { alert("Delete failed: " + err.message); }
 });
 document.getElementById("dashboard-clear-selection")?.addEventListener("click", () => {
-  setBubbleSelection({topics: [], materials: []});
+  setBubbleSelection({topics: [], materials: [], subjects: []});
   document.querySelectorAll(".bubble-topic-select, .bubble-material-select, .subject-select-input").forEach((input) => { input.checked = false; input.indeterminate = false; });
 });
 document.getElementById("back-to-subjects").addEventListener("click", (e) => {
@@ -1200,6 +1585,7 @@ window.addEventListener("pageshow", (event) => {
   }
 });
 
+setupSubjectGridDragAndDrop();
 loadSubjects();
 updateBubbleShare();
 syncDashboardCheckboxes();

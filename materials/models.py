@@ -48,6 +48,9 @@ class Subject(models.Model):
     name = models.CharField(max_length=120)
     class_level = models.CharField(max_length=50)
     color = models.CharField(max_length=7, default="#6366f1")
+    # Custom dashboard order (0-based); ties fall back to class/name so
+    # existing subjects keep their original layout after the migration.
+    order = models.PositiveIntegerField(default=0)
     # Folder in the owner's Google Drive (StudyHub/My Documents/<subject>/),
     # created lazily; blank until the owner connects Drive and uses it.
     google_folder_id = models.CharField(max_length=128, blank=True, default="")
@@ -55,7 +58,7 @@ class Subject(models.Model):
 
     class Meta:
         unique_together = ("owner", "name", "class_level")
-        ordering = ["class_level", "name"]
+        ordering = ["order", "class_level", "name"]
 
     def __str__(self):
         return f"{self.name} ({self.class_level})"

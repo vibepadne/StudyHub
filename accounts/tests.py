@@ -231,3 +231,58 @@ class NavbarUiTests(TestCase):
         legacy = style_css.split(".settings-menu-item {", 1)[1].split("}", 1)[0]
         self.assertNotIn("var(--acev)", legacy)
         self.assertIn("color: var(--text);", legacy)
+
+    def test_empty_subject_selection_can_be_deleted_and_cleared(self):
+        from django.conf import settings as dj_settings
+
+        js = (dj_settings.BASE_DIR / "static" / "js" / "dashboard.js").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("subjects: (saved.subjects || []).map(Number)", js)
+        self.assertIn("data-empty=", js)
+        self.assertIn("subjects: [...selection.subjects, s.id]", js)
+        # Empty selections show the bar's Delete/Clear actions but not Share or
+        # Open Combined Viewer; deleting removes the selected subject itself.
+        self.assertIn("countEl.textContent = String(count)", js)
+        self.assertIn("if (deleteBtn) deleteBtn.classList.toggle(\"hidden\", !hasSelection);", js)
+        self.assertIn("if (shareBtn) shareBtn.classList.toggle(\"hidden\", !hasDocs);", js)
+        self.assertIn("api(`${API}/subjects/${id}/`, { method: \"DELETE\" })", js)
+        # Clearing must reset subjects too, not keep them selected.
+        self.assertIn("setBubbleSelection({topics: [], materials: [], subjects: []});", js)
+        response = self.client.get(reverse("dashboard"))
+        self.assertContains(response, "dashboard.js?v=43")
+
+    def test_dashboard_drag_drop_supports_moving_docs_and_reordering_subjects(self):
+        from django.conf import settings as dj_settings
+
+        js = (dj_settings.BASE_DIR / "static" / "js" / "dashboard.js").read_text(
+            encoding="utf-8"
+        )
+        css = self._css()
+        for snippet in [
+            "setupTopicDropZone",
+            "moveMaterialToTopic",
+            "setupSubjectGridDragAndDrop",
+            "persistSubjectOrder",
+            "/subjects/reorder/",
+            "material-drop-target",
+            "subject-drop-before",
+            "draggable = true",
+        ]:
+            self.assertIn(snippet, js)
+        for snippet in [".material-drag-handle", ".topic-card.material-drop-target", ".subject-card.subject-drop-before"]:
+            self.assertIn(snippet, css)
+        # Subject reordering must work in both directions (the old
+        # pointer-midpoint check made bottom-to-up / right-to-left drops
+        # reinsert the card into its old slot).
+        self.assertIn("targetIndex < draggedIndex", js)
+        self.assertIn("grid.insertBefore(draggedCard, target)", js)
+        self.assertNotIn("event.clientY > rect.top + rect.height / 2", js)
+        # Dropping in the grid gap resolves to the nearest card instead of
+        # appending, and a row moved once without reloading reads its current
+        # topic so it can be dragged again.
+        self.assertIn("event.clientY > lowest", js)
+        self.assertIn("sourceTopicId: Number(li.dataset.topicId)", js)
+        response = self.client.get(reverse("dashboard"))
+        self.assertContains(response, "dashboard.js?v=43")
+        self.assertContains(response, "ui-refresh.css?v=17")

@@ -1,4 +1,5 @@
 import shutil
+import json
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -3592,5 +3593,191 @@ class GoogleLoginTests(TestCase):
             )
         self.assertIn("already connected", str(ctx.exception))
         self.assertFalse(CloudAccount.objects.filter(user=second).exists())
+
+
+class MaterialMoveTests(TestCase):
+    """Dragging a document to another topic of the same subject."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user("moveowner", password="test12345")
+        self.stranger = User.objects.create_user("movestranger", password="test12345")
+        self.subject = Subject.objects.create(
+            owner=self.owner, name="Physics", class_level="G1"
+        )
+        self.other_subject = Subject.objects.create(
+            owner=self.owner, name="Chemistry", class_level="G1"
+        )
+        self.topic_a = Topic.objects.create(subject=self.subject, name="Waves")
+        self.topic_b = Topic.objects.create(subject=self.subject, name="Optics")
+        self.other_topic = Topic.objects.create(
+            subject=self.other_subject, name="Atoms"
+        )
+        self.account = CloudAccount.objects.create(
+            user=self.owner, provider_email="move@example.com"
+        )
+        self.cloud_doc = Material.objects.create(
+            topic=self.topic_a,
+            owner=self.owner,
+            title="Wave notes",
+            file_type="doc",
+            storage_provider="google_drive",
+            external_file_id="file-1",
+            external_name="notes.docx",
+            converted_external_file_id="conv-1",
+            converted_external_name="notes.pdf",
+            cloud_account=self.account,
+        )
+        self.client.force_login(self.owner)
+        self.fake = _FakeDriveClient()
+
+    def _patch_move(self, material="file-1"):
+        return self.client.patch(
+            f"/api/materials/{self.cloud_doc.pk}/",
+            data=json.dumps({"topic": material.pk if hasattr(material, "pk") else material}),
+            content_type="application/json",
+        )
+
+    def test_move_between_topics_moves_drive_files_and_updates_db(self):
+        with patch(
+            "materials.views.drive_client_for", return_value=self.fake
+        ), patch("materials.views.ensure_topic_folder", return_value="dest-folder"):
+            response = self._patch_move(self.topic_b)
+        self.assertEqual(response.status_code, 200, response.content[:300])
+        self.cloud_doc.refresh_from_db()
+        self.assertEqual(self.cloud_doc.topic_id, self.topic_b.id)
+        self.assertEqual(
+            self.fake.moves,
+            [("file-1", "dest-folder"), ("conv-1", "dest-folder")],
+        )
+
+    def test_local_material_move_does_not_touch_drive(self):
+        local_doc = Material.objects.create(
+            topic=self.topic_a,
+            owner=self.owner,
+            title="Legacy notes",
+            file_type="doc",
+        )
+        with patch("materials.views.drive_client_for") as drive:
+            response = self.client.patch(
+                f"/api/materials/{local_doc.pk}/",
+                data=json.dumps({"topic": self.topic_b.pk}),
+                content_type="application/json",
+            )
+        self.assertEqual(response.status_code, 200, response.content[:300])
+        local_doc.refresh_from_db()
+        self.assertEqual(local_doc.topic_id, self.topic_b.id)
+        drive.assert_not_called()
+
+    def test_move_to_topic_in_another_subject_is_rejected(self):
+        response = self._patch_move(self.other_topic)
+        self.assertEqual(response.status_code, 400)
+        self.cloud_doc.refresh_from_db()
+        self.assertEqual(self.cloud_doc.topic_id, self.topic_a.id)
+        self.assertEqual(self.fake.moves, [])
+        self.assertIn("same subject", response.content.decode())
+
+    def test_move_to_another_users_topic_is_forbidden(self):
+        stranger = User.objects.create_user("movetaker", password="test12345")
+        stranger_subject = Subject.objects.create(
+            owner=stranger, name="Intruder", class_level="G1"
+        )
+        stranger_topic = Topic.objects.create(
+            subject=stranger_subject, name="Taken"
+        )
+        response = self._patch_move(stranger_topic)
+        self.assertEqual(response.status_code, 403)
+        self.cloud_doc.refresh_from_db()
+        self.assertEqual(self.cloud_doc.topic_id, self.topic_a.id)
+
+    def test_drive_failure_leaves_material_in_original_topic(self):
+        def fail_move(file_id, folder_id):
+            raise RuntimeError("Drive unavailable")
+
+        fake = SimpleNamespace(move_file=fail_move)
+        with patch(
+            "materials.views.drive_client_for", return_value=fake
+        ), patch("materials.views.ensure_topic_folder", return_value="dest-folder"):
+            response = self._patch_move(self.topic_b)
+        self.assertEqual(response.status_code, 400)
+        self.cloud_doc.refresh_from_db()
+        self.assertEqual(self.cloud_doc.topic_id, self.topic_a.id)
+
+
+class SubjectReorderTests(TestCase):
+    """Subjects can be dragged into a custom dashboard order."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("orderuser", password="test12345")
+        self.other = User.objects.create_user("otherorder", password="test12345")
+        self.alpha = Subject.objects.create(
+            owner=self.user, name="Alpha", class_level="G1"
+        )
+        self.beta = Subject.objects.create(
+            owner=self.user, name="Beta", class_level="G1"
+        )
+        self.gamma = Subject.objects.create(
+            owner=self.user, name="Gamma", class_level="G1"
+        )
+        self.foreign = Subject.objects.create(
+            owner=self.other, name="Foreign", class_level="G1"
+        )
+        self.client.force_login(self.user)
+
+    def _reorder(self, order):
+        return self.client.post(
+            "/api/subjects/reorder/",
+            data=json.dumps({"order": order}),
+            content_type="application/json",
+        )
+
+    def test_reorder_persists_order_for_api_and_dashboard(self):
+        ids = [self.gamma.id, self.beta.id, self.alpha.id]
+        response = self._reorder(ids)
+        self.assertEqual(response.status_code, 200, response.content[:300])
+        for position, subject in enumerate([self.gamma, self.beta, self.alpha]):
+            subject.refresh_from_db()
+            self.assertEqual(subject.order, position)
+        listed = self.client.get("/api/subjects/").json()
+        self.assertEqual([item["id"] for item in listed], ids)
+        page = self.client.get(reverse("dashboard"))
+        content = page.content.decode()
+        self.assertLess(content.index("Gamma"), content.index("Beta"))
+        self.assertLess(content.index("Beta"), content.index("Alpha"))
+
+    def test_new_subject_is_appended_after_custom_order(self):
+        self._reorder([self.gamma.id, self.beta.id, self.alpha.id])
+        response = self.client.post(
+            "/api/subjects/",
+            data=json.dumps({"name": "Delta", "class_level": "G1"}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 201, response.content[:300])
+        created = Subject.objects.get(owner=self.user, name="Delta")
+        self.assertEqual(created.order, 3)
+        listed = self.client.get("/api/subjects/").json()
+        self.assertEqual(listed[-1]["id"], created.id)
+
+    def test_reorder_rejects_incomplete_duplicate_or_foreign_ids(self):
+        original = {s.id: s.order for s in [self.alpha, self.beta, self.gamma]}
+        bad_orders = [
+            [self.alpha.id, self.beta.id],
+            [self.alpha.id, self.alpha.id, self.beta.id],
+            [self.alpha.id, self.beta.id, self.foreign.id],
+            [self.alpha.id, self.beta.id, self.gamma.id, self.foreign.id],
+        ]
+        for order in bad_orders:
+            response = self._reorder(order)
+            self.assertEqual(response.status_code, 400, response.content[:300])
+        response = self.client.post(
+            "/api/subjects/reorder/",
+            data=json.dumps({"order": "nope"}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        for subject in [self.alpha, self.beta, self.gamma]:
+            subject.refresh_from_db()
+            self.assertEqual(subject.order, original[subject.id])
+        self.foreign.refresh_from_db()
+        self.assertEqual(self.foreign.order, 0)
 
 
