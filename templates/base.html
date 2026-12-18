@@ -20,9 +20,9 @@
       document.documentElement.dataset.themeChoice = t;
     })();
   </script>
-  <link rel="stylesheet" href="{% static 'css/style.css' %}?v=106">
-  <link rel="stylesheet" href="{% static 'css/responsive.css' %}?v=2">
-  <link rel="stylesheet" href="{% static 'css/ui-refresh.css' %}?v=11">
+  <link rel="stylesheet" href="{% static 'css/style.css' %}?v=107">
+  <link rel="stylesheet" href="{% static 'css/responsive.css' %}?v=3">
+  <link rel="stylesheet" href="{% static 'css/ui-refresh.css' %}?v=12">
   <link rel="stylesheet" href="{% static 'css/polish.css' %}?v=2">
 </head>
 <body class="{% block body_class %}{% endblock %}">
@@ -69,16 +69,17 @@
               <a href="{% url 'dashboard' %}">My Subjects</a>
               <a href="{% url 'shared-lists' %}">Shared</a>
               <span class="nav-divider"></span>
-              <div class="nav-profile-link">
-                <a href="{% url 'profile' %}" class="nav-avatar" title="Your profile">
+              <a href="{% url 'profile' %}" class="nav-profile-link"
+                 aria-label="Your profile — {{ user_profile.display_name }}" title="Your profile">
+                <span class="nav-avatar" aria-hidden="true">
                   {% if user_profile.avatar %}
-                    <img src="{{ user_profile.avatar.url }}" alt="{{ user_profile.display_name }}">
+                    <img src="{{ user_profile.avatar.url }}" alt="">
                   {% else %}
                     <span class="avatar-initials">{{ user_profile.display_name|first|upper }}</span>
                   {% endif %}
-                </a>
+                </span>
                 <span class="nav-profile-name">{{ user_profile.display_name }}</span>
-              </div>
+              </a>
             {% else %}
               <a href="{% url 'login' %}" class="btn btn-ghost btn-sm">Log in</a>
               <a href="{% url 'register' %}" class="btn btn-primary btn-sm">Sign up</a>

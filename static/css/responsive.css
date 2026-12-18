@@ -259,7 +259,7 @@ textarea {
     white-space: nowrap;
   }
 
-  .nav-links > a:not(.btn):not(.nav-avatar),
+  .nav-links > a:not(.btn):not(.nav-avatar):not(.nav-profile-link),
   .nav-links > .btn {
     min-height: 44px;
   }
@@ -518,6 +518,20 @@ textarea {
 
   /* Keyboard-only hints are not useful on touch; give the results more room. */
   .cmdk-hints {
+    display: none;
+  }
+
+  .cmdk-input-row {
+    gap: 0.5rem;
+    padding: 0.65rem 0.7rem;
+  }
+
+  .cmdk-mode-badge {
+    padding: 0.2rem 0.55rem;
+    font-size: 0.6rem;
+  }
+
+  .cmdk-esc {
     display: none;
   }
 
@@ -840,7 +854,7 @@ textarea {
     background: transparent;
   }
 
-  .nav-links > a:not(.btn):not(.nav-avatar):hover {
+  .nav-links > a:not(.btn):not(.nav-avatar):not(.nav-profile-link):hover {
     background: transparent;
     box-shadow: none;
   }

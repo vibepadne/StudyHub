@@ -290,7 +290,7 @@ a {
   gap: 0.4rem;
 }
 
-.nav-links > a:not(.btn):not(.nav-avatar) {
+.nav-links > a:not(.btn):not(.nav-avatar):not(.nav-profile-link) {
   height: 38px;
   border-radius: 9px;
   color: var(--ui-muted);
@@ -299,13 +299,13 @@ a {
   padding: 0 0.75rem;
 }
 
-.nav-links > a:not(.btn):not(.nav-avatar):hover {
+.nav-links > a:not(.btn):not(.nav-avatar):not(.nav-profile-link):hover {
   background: var(--ui-surface-2);
   color: var(--ui-text);
   box-shadow: none;
 }
 
-.nav-links > a[aria-current="page"] {
+.nav-links > a:not(.nav-profile-link)[aria-current="page"] {
   background: var(--ui-surface-2);
   color: var(--ui-text);
   box-shadow: inset 0 -2px 0 var(--ui-accent);
@@ -338,14 +338,19 @@ a {
   border-radius: 50%;
 }
 
-.nav-avatar:hover {
+.nav-avatar:hover,
+.nav-profile-link:hover .nav-avatar {
   border-color: var(--ui-accent);
   box-shadow: 0 0 0 3px var(--ui-accent-soft);
 }
 
-.nav-avatar[aria-current="page"] {
+.nav-profile-link[aria-current="page"] .nav-avatar {
   border-color: var(--ui-accent);
   box-shadow: 0 0 0 3px var(--ui-accent-soft);
+}
+
+.nav-profile-link:hover .nav-profile-name {
+  color: var(--ui-text);
 }
 
 .nav-profile-name {
@@ -405,7 +410,7 @@ a {
     box-shadow: 0 24px 60px -30px #000;
   }
 
-  .nav-links > a[aria-current="page"] {
+  .nav-links > a:not(.nav-profile-link)[aria-current="page"] {
     box-shadow: inset 3px 0 0 var(--ui-accent);
     background: var(--ui-surface-2);
   }

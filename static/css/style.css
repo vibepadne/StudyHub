@@ -277,7 +277,7 @@ body.viewer-page .page-viewport {
   white-space: nowrap;
 }
 .brand-mark { width: 26px; height: 26px; color: var(--text); filter: drop-shadow(0 0 8px color-mix(in srgb, var(--ink) 28%, transparent)); }
-.nav-links > a:not(.btn):not(.nav-avatar) {
+.nav-links > a:not(.btn):not(.nav-avatar):not(.nav-profile-link) {
   display: inline-flex;
   align-items: center;
   color: var(--text);
@@ -290,7 +290,7 @@ body.viewer-page .page-viewport {
   line-height: 1;
   transition: background 0.15s ease, box-shadow 0.15s ease;
 }
-.nav-links > a:not(.btn):not(.nav-avatar):hover {
+.nav-links > a:not(.btn):not(.nav-avatar):not(.nav-profile-link):hover {
   background: color-mix(in srgb, var(--ink) 10%, transparent);
   box-shadow: 0 0 18px color-mix(in srgb, var(--ink) 10%, transparent);
 }
@@ -347,7 +347,21 @@ body.viewer-page .page-viewport {
   box-shadow: 0 0 20px color-mix(in srgb, var(--ink) 20%, transparent);
 }
 .nav-avatar img { width: 100%; height: 100%; object-fit: cover; }
-.nav-profile-link { display: flex; align-items: center; gap: 0.5rem; line-height: 1; }
+.nav-profile-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  line-height: 1;
+  color: var(--text);
+  text-decoration: none;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.nav-profile-link:hover .nav-profile-name { color: var(--text); }
+.nav-profile-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 .nav-profile-name { display: none; color: var(--text); font-weight: 600; font-size: 0.9rem; line-height: 1; }
 
 .avatar-initials,
@@ -2876,7 +2890,7 @@ body.selection-mode .doc-picker.hidden { display: block !important; }
     box-shadow: var(--shadow);
   }
   .nav-inner .nav-links.is-open { display: flex; }
-  .nav-links > a:not(.btn):not(.nav-avatar),
+  .nav-links > a:not(.btn):not(.nav-avatar):not(.nav-profile-link),
   .nav-links > .btn {
     width: 100%;
     height: auto;
@@ -2887,7 +2901,12 @@ body.selection-mode .doc-picker.hidden { display: block !important; }
   }
   .nav-links > .btn { justify-content: center; }
   .nav-links .nav-divider { width: 100%; height: 1px; margin: 0.2rem 0; }
-  .nav-profile-link { padding: 0.35rem 0.55rem; }
+  .nav-profile-link {
+    width: 100%;
+    min-height: 44px;
+    padding: 0.35rem 0.55rem;
+  }
+  .nav-profile-link:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); }
   .nav-profile-name { display: inline; }
   .nav-theme-row {
     display: flex;
@@ -3010,7 +3029,7 @@ body.selection-mode .doc-picker.hidden { display: block !important; }
   padding: 7vh 1rem 2rem;
 }
 .cmdk {
-  width: min(880px, 94vw);
+  width: min(1080px, 94vw);
   max-height: 80vh;
   max-height: 80dvh;
   display: flex;

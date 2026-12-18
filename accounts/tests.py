@@ -147,7 +147,7 @@ class NavbarUiTests(TestCase):
 
         css = (dj_settings.BASE_DIR / "static" / "css" / "style.css").read_text(encoding="utf-8")
         cmdk = css.split(".cmdk {", 1)[1].split("}", 1)[0]
-        self.assertIn("min(880px, 94vw)", cmdk)
+        self.assertIn("min(1080px, 94vw)", cmdk)
         self.assertIn("80dvh", cmdk)
         results = css.split(".cmdk-results {", 1)[1].split("}", 1)[0]
         self.assertIn("min-height: 0", results)
