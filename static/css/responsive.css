@@ -522,8 +522,12 @@ textarea {
   }
 
   .cmdk-input-row {
-    gap: 0.5rem;
-    padding: 0.65rem 0.7rem;
+    gap: 0.45rem;
+    padding: 0.6rem 0.65rem;
+  }
+
+  .cmdk-input-row input {
+    padding: 0 0.8rem;
   }
 
   .cmdk-mode-badge {

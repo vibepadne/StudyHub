@@ -10,19 +10,20 @@
    -------------------------------------------------------------------------- */
 
 :root {
-  --ui-bg: #0b0c0e;
-  --ui-bg-deep: #07080a;
-  --ui-surface: #121316;
-  --ui-surface-2: #191a1f;
-  --ui-surface-3: #202229;
-  --ui-line: #292b32;
-  --ui-line-strong: #3c3f49;
-  --ui-text: #f4f2ec;
-  --ui-muted: #9a9da7;
+  --ui-bg: #17191d;
+  --ui-bg-deep: #101216;
+  --ui-surface: #1e2025;
+  --ui-surface-2: #25282e;
+  --ui-surface-3: #2e3239;
+  --ui-line: #393d46;
+  --ui-line-strong: #4e535e;
+  --ui-text: #f4f3ef;
+  --ui-muted: #a6aab3;
   --ui-accent: #d8ff4a;
   --ui-accent-ink: #0a0b0d;
   --ui-accent-soft: color-mix(in srgb, var(--ui-accent) 18%, transparent);
   --ui-danger: #ff6b5e;
+  --ui-danger-ink: #0a0b0d;
   --ui-success: #9dffb0;
 
   --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -67,6 +68,7 @@
   --ui-accent-ink: #0a0b0d;
   --ui-accent-soft: color-mix(in srgb, var(--ui-accent) 24%, transparent);
   --ui-danger: #c23627;
+  --ui-danger-ink: #ffffff;
   --ui-success: #157347;
 
   --ink: var(--ui-text);
@@ -497,7 +499,7 @@ a {
 
 .btn-danger:hover {
   background: var(--ui-danger);
-  color: #ffffff;
+  color: var(--ui-danger-ink);
   border-color: var(--ui-danger);
   filter: none;
   box-shadow: none;
@@ -1007,14 +1009,14 @@ body.viewer-page .flash-message {
 
 .features .feature-card:hover .feature-icon {
   transform: none;
-  background: var(--ui-text);
-  border-color: var(--ui-text);
-  box-shadow: none;
+  background: var(--ui-accent);
+  border-color: var(--ui-accent);
+  box-shadow: 0 0 0 4px var(--ui-accent-soft);
 }
 
 .features .feature-card:hover .feature-icon svg {
-  color: var(--ui-accent);
-  transform: none;
+  color: var(--ui-accent-ink);
+  transform: scale(1.06);
 }
 
 /* --------------------------------------------------------------------------
@@ -1156,6 +1158,33 @@ body.viewer-page .flash-message {
   align-items: center;
   justify-content: center;
   border-radius: 9px;
+}
+
+.subject-settings-menu {
+  min-width: 9.5rem;
+  padding: 0.35rem;
+  gap: 0.15rem;
+  border: 1px solid var(--ui-line);
+  border-radius: 10px;
+  background: var(--ui-surface);
+  box-shadow: var(--shadow-lift);
+}
+
+.subject-settings-menu .settings-menu-item {
+  padding: 0.55rem 0.75rem;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ui-text);
+  font-size: 0.86rem;
+  font-weight: 500;
+  transition: background-color 0.13s ease, color 0.13s ease;
+}
+
+.subject-settings-menu .settings-menu-item:hover,
+.subject-settings-menu .settings-menu-item:focus-visible {
+  background: var(--ui-surface-2);
+  color: var(--ui-accent);
+  outline: none;
 }
 
 .topic-card {
@@ -1501,6 +1530,10 @@ body.viewer-page .material-block.card {
 .docx-viewer {
   border-color: var(--ui-line);
   background: #fffdf9;
+}
+
+.docx-viewer .muted {
+  color: #5e626b;
 }
 
 .download-card {
@@ -2007,7 +2040,7 @@ body.auth-page .auth-card {
   margin-top: 1.2rem;
 }
 
-.auth-card a {
+.auth-card a:not(.btn) {
   color: var(--ui-text);
   text-decoration-color: var(--ui-accent);
   text-decoration-thickness: 2px;
@@ -2096,8 +2129,29 @@ body.auth-page .auth-card {
   letter-spacing: 0.04em;
 }
 
-.cmdk-input-row input {
+.cmdk-input-row input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
+  border: 1px solid var(--ui-line);
+  border-radius: 10px;
+  background: var(--ui-surface-2);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
   font-size: 1rem;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.cmdk-input-row input:not([type="checkbox"]):not([type="radio"]):not([type="range"])::placeholder {
+  color: color-mix(in srgb, var(--ui-muted) 82%, transparent);
+}
+
+.cmdk-input-row input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):hover {
+  border-color: var(--ui-line-strong);
+  background: var(--ui-surface-3);
+}
+
+.cmdk-input-row input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus {
+  outline: none;
+  border-color: var(--ui-accent);
+  background: var(--ui-surface);
+  box-shadow: 0 0 0 3px var(--ui-accent-soft);
 }
 
 .cmdk-item {
@@ -2251,7 +2305,7 @@ kbd,
 .instant-toast--error {
   background: var(--ui-danger);
   border-color: var(--ui-danger);
-  color: #ffffff;
+  color: var(--ui-danger-ink);
 }
 
 .badge-optimistic {
@@ -2262,7 +2316,7 @@ kbd,
 
 .optimistic-failed .badge-optimistic {
   background: var(--ui-danger);
-  color: #ffffff;
+  color: var(--ui-danger-ink);
 }
 
 /* --------------------------------------------------------------------------

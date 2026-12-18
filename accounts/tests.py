@@ -162,3 +162,72 @@ class NavbarUiTests(TestCase):
         segment = css.split(".theme-opt {", 1)[1].split("}", 1)[0]
         self.assertIn("border-radius: 999px", segment)
         self.assertNotIn("border-radius: 6px", segment)
+
+    def test_dark_theme_uses_balanced_charcoal_palette(self):
+        css = self._css()
+        root = css.split(":root {", 1)[1].split("}", 1)[0]
+        # Not pitch black, not washed-out gray: a deep charcoal base with
+        # distinct raised surfaces for cards, inputs and popovers.
+        self.assertIn("--ui-bg: #17191d;", root)
+        self.assertIn("--ui-surface: #1e2025;", root)
+        self.assertIn("--ui-surface-2: #25282e;", root)
+        self.assertIn("--ui-text: #f4f3ef;", root)
+        self.assertIn("--ui-muted: #a6aab3;", root)
+
+        response = self.client.get(reverse("dashboard"))
+        self.assertContains(response, '<meta name="theme-color" content="#17191D"')
+
+    def test_auth_card_links_do_not_recolor_button_links(self):
+        from django.conf import settings as dj_settings
+
+        refresh_css = self._css()
+        style_css = (dj_settings.BASE_DIR / "static" / "css" / "style.css").read_text(
+            encoding="utf-8"
+        )
+        # Google sign-up/sign-in are <a class="btn btn-primary"> elements inside
+        # .auth-card. A bare ".auth-card a" rule has higher specificity than
+        # ".btn-primary" and turns their label near-white on the lime button.
+        self.assertIn(".auth-card a:not(.btn)", refresh_css)
+        self.assertIn(".auth-card a:not(.btn)", style_css)
+        self.assertNotIn(".auth-card a {", refresh_css)
+        self.assertNotIn(".auth-card a {", style_css)
+
+    def test_docx_viewer_loading_text_is_readable_on_pale_page(self):
+        css = self._css()
+        segment = css.split(".docx-viewer .muted {", 1)[1].split("}", 1)[0]
+        self.assertIn("#5e626b", segment)
+
+    def test_feature_hover_icon_keeps_contrast(self):
+        css = self._css()
+        hover_icon = css.split(".features .feature-card:hover .feature-icon {", 1)[1].split("}", 1)[0]
+        # The tile must stay lime; a near-white tile with lime glyph vanished.
+        self.assertIn("background: var(--ui-accent);", hover_icon)
+        self.assertNotIn("background: var(--ui-text);", hover_icon)
+        hover_svg = css.split(
+            ".features .feature-card:hover .feature-icon svg {", 1
+        )[1].split("}", 1)[0]
+        self.assertIn("color: var(--ui-accent-ink);", hover_svg)
+        self.assertNotIn("color: var(--ui-accent);", hover_svg)
+
+    def test_subject_settings_menu_item_uses_refresh_palette(self):
+        css = self._css()
+        from django.conf import settings as dj_settings
+
+        style_css = (dj_settings.BASE_DIR / "static" / "css" / "style.css").read_text(
+            encoding="utf-8"
+        )
+        menu = css.split(".subject-settings-menu {", 1)[1].split("}", 1)[0]
+        self.assertIn("background: var(--ui-surface);", menu)
+        self.assertIn("border: 1px solid var(--ui-line);", menu)
+        item = css.split(".subject-settings-menu .settings-menu-item {", 1)[1].split("}", 1)[0]
+        self.assertIn("background: transparent;", item)
+        self.assertIn("color: var(--ui-text);", item)
+        hover = css.split(
+            ".subject-settings-menu .settings-menu-item:hover,", 1
+        )[1].split("}", 1)[0]
+        self.assertIn("background: var(--ui-surface-2);", hover)
+        self.assertIn("color: var(--ui-accent);", hover)
+        # Legacy rule must no longer render a near-white block via --acev.
+        legacy = style_css.split(".settings-menu-item {", 1)[1].split("}", 1)[0]
+        self.assertNotIn("var(--acev)", legacy)
+        self.assertIn("color: var(--text);", legacy)

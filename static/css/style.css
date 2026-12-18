@@ -1,15 +1,15 @@
 :root {
   color-scheme: dark;
   /* ── Surfaces ─────────────────────────────────────────────── */
-  --bg: #16181D;
+  --bg: #17191D;
   --bg-deep: #101216;
   --ink: #ffffff;                       /* glaze/border/text mix base */
   --surface-glass: color-mix(in srgb, var(--ink) 5.5%, transparent);
   --surface-glass-strong: color-mix(in srgb, var(--ink) 9%, transparent);
   --border-glass: color-mix(in srgb, var(--ink) 12%, transparent);
-  --text: #F4F6FF;
+  --text: #F4F3EF;
   --muted: color-mix(in srgb, var(--ink) 70%, transparent);
-  --thumb: #4A4A4A;
+  --thumb: #4E535E;
   --acev: #ffffff;                      /* inverted chip (pills, active buttons) */
   /* ── Monochrome accents (as before) ───────────────────────── */
   --accent: #fff;
@@ -854,7 +854,7 @@ body.viewer-page .page-viewport {
 .password-toggle svg { width: 18px; height: 18px; display: block; }
 .auth-card form { margin-top: 0.9rem; }
 .auth-card .center { margin-top: 1.1rem; }
-.auth-card a { color: var(--accent-2); }
+.auth-card a:not(.btn) { color: var(--accent-2); }
 
 /* ---------- Dashboard ---------- */
 
@@ -979,15 +979,19 @@ body.viewer-page .page-viewport {
   padding: 0.55rem 0.7rem;
   border: 0;
   border-radius: 7px;
-  background: var(--acev);
-  color: var(--bg);
+  background: transparent;
+  color: var(--text);
   font: inherit;
   text-align: left;
   text-decoration: none;
   cursor: pointer;
 }
 .settings-menu-item:hover,
-.settings-menu-item:focus-visible { background: color-mix(in srgb, var(--ink) 78%, transparent); outline: none; }
+.settings-menu-item:focus-visible {
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+  color: var(--accent-2);
+  outline: none;
+}
 .rename-row { display: flex; align-items: center; min-height: 2.4rem; }
 #rename-form { display: flex; align-items: center; gap: 0.45rem; }
 #rename-form.hidden { display: none; }
@@ -3051,9 +3055,9 @@ body.selection-mode .doc-picker.hidden { display: block !important; }
 .cmdk-input-row {
   display: flex;
   align-items: center;
-  gap: 0.7rem;
-  min-height: 56px;
-  padding: 0.9rem 1.1rem;
+  gap: 0.75rem;
+  min-height: 64px;
+  padding: 0.75rem 1rem;
   border-bottom: 1px solid var(--border-glass);
   flex-shrink: 0;
 }
@@ -3070,6 +3074,9 @@ body.selection-mode .doc-picker.hidden { display: block !important; }
 .cmdk-input-row input {
   flex: 1;
   min-width: 0;
+  height: 44px;
+  padding: 0 0.95rem;
+  line-height: 1.3;
   background: transparent;
   border: none;
   outline: none;
@@ -3279,7 +3286,7 @@ kbd, .cmdk-hints kbd {
 /* White initials like the original dark look; visible on slate tiles in light */
 .avatar-initials,
 .avatar-initials-lg { color: #fff !important; }
-[data-theme="light"] .instant-toast--error { color: #FFB4AB; border-color: rgba(255, 138, 128, 0.42); }
+[data-theme="light"] .instant-toast--error { color: var(--ui-danger-ink); border-color: rgba(255, 138, 128, 0.42); }
 [data-theme="light"] .navbar { background: color-mix(in srgb, #ffffff 78%, transparent); }
 [data-theme="light"] .txt-viewer { background: rgba(17, 20, 38, 0.05); }
 [data-theme="light"] .download-card { background: rgba(17, 20, 38, 0.04); }
