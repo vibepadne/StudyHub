@@ -87,11 +87,22 @@
     </div>
   </div>
 
-  <form id="topic-form" class="card form-row">
-    {% csrf_token %}
-    <input type="text" name="name" placeholder="New topic (e.g. Photosynthesis)" required maxlength="200">
-    <button type="submit" class="btn btn-primary">Add Topic</button>
-  </form>
+  <section id="topic-composer" class="card topic-composer">
+    <button type="button" id="topic-form-toggle" class="topic-composer-toggle"
+            aria-expanded="false" aria-controls="topic-form">
+      <span class="topic-composer-title">Add Topic</span>
+      <span class="topic-composer-hint">Create a new topic for this subject.</span>
+      <svg class="topic-composer-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+           stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M6 9l6 6 6-6"/>
+      </svg>
+    </button>
+    <form id="topic-form" class="form-row hidden" hidden>
+      {% csrf_token %}
+      <input type="text" name="name" placeholder="New topic (e.g. Photosynthesis)" required maxlength="200">
+      <button type="submit" class="btn btn-primary">Add Topic</button>
+    </form>
+  </section>
 
   <div id="topics-list"></div>
 </section>
@@ -103,32 +114,54 @@
         <input type="checkbox" class="bubble-topic-select" aria-label="Select topic for Bubble Share">
       </label>
       <h3><a class="topic-name topic-name-link" href="#"></a></h3>
-      <a href="#" class="topic-viewer btn btn-ghost btn-sm">Open topic viewer</a>
+      <form class="topic-rename-form hidden" hidden>
+        <input type="text" class="topic-rename-input" maxlength="200" required autocomplete="off"
+               placeholder="Topic title" aria-label="Topic title">
+        <button type="submit" class="btn btn-primary btn-sm">Save</button>
+        <button type="button" class="btn btn-ghost btn-sm topic-rename-cancel">Cancel</button>
+      </form>
+      <button type="button" class="topic-edit btn btn-ghost btn-sm"
+              aria-label="Edit topic title" title="Edit topic title">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 20h9"/>
+          <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>
+        </svg>
+        <span>Edit</span>
+      </button>
       <span class="badge topic-count"></span>
     </div>
     <ul class="material-list"></ul>
     <div class="topic-add-panel">
       <div class="topic-add-head">
-        <span class="topic-add-label">Add material</span>
-        <span class="topic-add-hint">Upload a file, or import one from Drive or a link.</span>
+        <button type="button" class="topic-add-toggle" aria-expanded="false">
+          <span class="topic-add-label">Add material</span>
+          <span class="topic-add-hint">Upload a file, or import one from Drive or a link.</span>
+          <svg class="topic-add-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6 9l6 6 6-6"/>
+          </svg>
+        </button>
       </div>
-      <form class="upload-form form-row">
-        {% csrf_token %}
-        <input type="file" name="file" required multiple accept=".pdf,.png,.jpg,.jpeg,.gif,.webp,.bmp,.svg,.doc,.docx,.txt,.rtf,.odt,.ppt,.pptx,.odp">
-        <input type="text" name="title" placeholder="Title (optional)" maxlength="200">
-        <button type="submit" class="btn btn-primary btn-sm">Upload</button>
-      </form>
-      <form class="drive-picker-form form-row">
-        {% csrf_token %}
-        <span class="topic-import-hint">Already in Google Drive? Import it without uploading again.</span>
-        <button type="submit" class="btn btn-ghost btn-sm">Import from Google Drive</button>
-      </form>
-      <form class="url-upload-form form-row">
-        {% csrf_token %}
-        <input type="url" name="url" placeholder="Paste a file link — https://example.com/notes.pdf" inputmode="url" autocomplete="off">
-        <input type="text" name="title" placeholder="Title (optional)" maxlength="200">
-        <button type="submit" class="btn btn-ghost btn-sm">Import from link</button>
-      </form>
+      <div class="topic-add-body hidden" hidden>
+        <form class="upload-form form-row">
+          {% csrf_token %}
+          <input type="file" name="file" required multiple accept=".pdf,.png,.jpg,.jpeg,.gif,.webp,.bmp,.svg,.doc,.docx,.txt,.rtf,.odt,.ppt,.pptx,.odp">
+          <input type="text" name="title" placeholder="Title (optional)" maxlength="200">
+          <button type="submit" class="btn btn-primary btn-sm">Upload</button>
+        </form>
+        <form class="drive-picker-form form-row">
+          {% csrf_token %}
+          <span class="topic-import-hint">Already in Google Drive? Import it without uploading again.</span>
+          <button type="submit" class="btn btn-ghost btn-sm">Import from Google Drive</button>
+        </form>
+        <form class="url-upload-form form-row">
+          {% csrf_token %}
+          <input type="url" name="url" placeholder="Paste a file link — https://example.com/notes.pdf" inputmode="url" autocomplete="off">
+          <input type="text" name="title" placeholder="Title (optional)" maxlength="200">
+          <button type="submit" class="btn btn-ghost btn-sm">Import from link</button>
+        </form>
+      </div>
     </div>
   </div>
 </template>
@@ -146,5 +179,5 @@
   window.INITIAL_SUBJECT_ID = {{ initial_subject_id|default:"null" }};
 </script>
 <script src="https://apis.google.com/js/api.js"></script>
-<script src="{% static 'js/dashboard.js' %}?v=44"></script>
+<script src="{% static 'js/dashboard.js' %}?v=45"></script>
 {% endblock %}

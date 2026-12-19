@@ -735,8 +735,95 @@ function buildTopicCard(topic, materials) {
   }
   const count = topic.material_count ?? 0;
   node.querySelector(".topic-count").textContent = `${count} file${count === 1 ? "" : "s"}`;
-  const topicViewer = node.querySelector(".topic-viewer");
-  if (topicViewer) topicViewer.href = `/viewer/topic/${topic.id}/`;
+
+  // Inline topic title editing (replaces the old external topic viewer link).
+  const topicEdit = node.querySelector(".topic-edit");
+  const topicRenameForm = node.querySelector(".topic-rename-form");
+  const topicRenameInput = node.querySelector(".topic-rename-input");
+  const topicRenameCancel = node.querySelector(".topic-rename-cancel");
+  if (topicEdit && topicRenameForm && topicRenameInput) {
+    const syncEditLabel = () => {
+      const label = `Edit topic title: ${topic.name}`;
+      topicEdit.setAttribute("aria-label", label);
+      topicEdit.title = label;
+    };
+    const closeRename = () => {
+      topicRenameForm.classList.add("hidden");
+      topicRenameForm.hidden = true;
+      topicCard.classList.remove("is-editing");
+    };
+    const openRename = () => {
+      topicRenameInput.value = topic.name;
+      topicRenameForm.classList.remove("hidden");
+      topicRenameForm.hidden = false;
+      topicCard.classList.add("is-editing");
+      topicRenameInput.focus();
+      topicRenameInput.select();
+    };
+    syncEditLabel();
+    topicEdit.addEventListener("click", openRename);
+    topicRenameCancel?.addEventListener("click", closeRename);
+    topicRenameInput.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") closeRename();
+    });
+    topicRenameForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const nextName = topicRenameInput.value.trim();
+      if (!nextName) {
+        topicRenameInput.focus();
+        return;
+      }
+      if (nextName === topic.name) {
+        closeRename();
+        return;
+      }
+      const saveBtn = topicRenameForm.querySelector('button[type="submit"]');
+      const origText = saveBtn ? saveBtn.textContent : "";
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = "Saving…";
+      }
+      try {
+        const updated = await api(`${API}/topics/${topic.id}/`, {
+          method: "PATCH",
+          headers: { ...opts_headers(), "Content-Type": "application/json" },
+          body: JSON.stringify({ name: nextName }),
+        });
+        topic.name = (updated && updated.name) || nextName;
+        if (topicNameLink) topicNameLink.textContent = topic.name;
+        syncEditLabel();
+        closeRename();
+        showInstantToast(`Topic renamed to “${topic.name}”`);
+      } catch (err) {
+        showInstantToast(`Could not rename topic: ${err.message}`, "error");
+      } finally {
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = origText;
+        }
+      }
+    });
+  }
+
+  // Collapsible add-material panel: stays compact until the user opens it.
+  const addPanel = node.querySelector(".topic-add-panel");
+  const addToggle = node.querySelector(".topic-add-toggle");
+  const addBody = node.querySelector(".topic-add-body");
+  if (addPanel && addToggle && addBody) {
+    const bodyId = `topic-add-body-${topic.id}`;
+    addBody.id = bodyId;
+    addToggle.setAttribute("aria-controls", bodyId);
+    const setAddPanelOpen = (open) => {
+      addBody.classList.toggle("hidden", !open);
+      addBody.hidden = !open;
+      addToggle.setAttribute("aria-expanded", String(open));
+      addPanel.classList.toggle("is-open", open);
+    };
+    setAddPanelOpen(false);
+    addToggle.addEventListener("click", () => {
+      setAddPanelOpen(addToggle.getAttribute("aria-expanded") !== "true");
+    });
+  }
   const ul = node.querySelector(".material-list");
   const mats = materials || [];
   if (!mats.length) {
@@ -1645,6 +1732,20 @@ document.getElementById("cancel-subject").addEventListener("click", () => {
 });
 document.getElementById("subject-form").addEventListener("submit", createSubject);
 document.getElementById("topic-form").addEventListener("submit", addTopic);
+const topicForm = document.getElementById("topic-form");
+const topicFormToggle = document.getElementById("topic-form-toggle");
+if (topicForm && topicFormToggle) {
+  const setTopicFormOpen = (open) => {
+    topicForm.classList.toggle("hidden", !open);
+    topicForm.hidden = !open;
+    topicFormToggle.setAttribute("aria-expanded", String(open));
+    if (open) topicForm.querySelector('input[name="name"]')?.focus();
+  };
+  setTopicFormOpen(false);
+  topicFormToggle.addEventListener("click", () => {
+    setTopicFormOpen(topicFormToggle.getAttribute("aria-expanded") !== "true");
+  });
+}
 document.getElementById("bubble-share-action")?.addEventListener("click", (event) => {
   event.preventDefault();
   const selection = getBubbleSelection();

@@ -349,7 +349,7 @@ textarea {
     row-gap: 0.5rem;
   }
 
-  .topic-head .topic-viewer,
+  .topic-head .topic-edit,
   .topic-head .topic-count {
     flex-shrink: 0;
   }
@@ -623,12 +623,18 @@ textarea {
     margin-left: 0;
   }
 
-  .topic-head .topic-viewer {
+  .topic-head .topic-edit {
     grid-column: 2;
     grid-row: 2;
     justify-self: start;
     margin-left: 0;
     width: auto;
+  }
+
+  .topic-rename-form {
+    grid-column: 2 / 4;
+    grid-row: 1;
+    width: 100%;
   }
 
   .topic-head .topic-settings {

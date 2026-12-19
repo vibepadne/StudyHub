@@ -2,136 +2,237 @@
 {% load static %}
 {% block title %}Profile — StudyHub{% endblock %}
 {% block content %}
-<div class="profile-layout">
-  <section class="card profile-card">
-    <h1>Your Profile</h1>
-    <p class="muted">Manage how you appear on StudyHub.</p>
-
-    <div class="profile-avatar-section">
-      <button type="button" class="avatar-clickable" id="avatar-btn"
-              aria-haspopup="menu" aria-expanded="false" title="Profile picture options">
-        {% if profile.avatar %}
-          <img src="{{ profile.avatar.url }}" alt="{{ profile.display_name }}" id="avatar-preview-img">
-        {% else %}
-          <span class="avatar-initials avatar-initials-lg" id="avatar-initials">{{ profile.display_name|first|upper }}</span>
-        {% endif %}
-        <span class="avatar-overlay">Options</span>
-      </button>
-      <div class="profile-meta">
-        <strong>{{ profile.display_name }}</strong>
-        <span class="muted">@{{ user.username }}</span>
+<div class="profile-layout profile-settings"
+     data-profile-settings
+     data-default-panel="{% if password_form.errors %}security{% else %}personal{% endif %}">
+  <header class="card profile-card profile-hero">
+    <div class="profile-hero-head">
+      <div>
+        <p class="profile-eyebrow">Account</p>
+        <h1>Your Profile</h1>
+        <p class="muted">Manage how you appear on StudyHub.</p>
       </div>
-
-      <div class="avatar-menu hidden" id="avatar-menu" role="menu">
-        <button type="button" class="avatar-menu-item" id="view-avatar-option" role="menuitem"
-                {% if not profile.avatar %}disabled{% endif %}>
-          View profile picture
-        </button>
-        <button type="button" class="avatar-menu-item" id="change-avatar-option" role="menuitem">
-          Change profile picture
-        </button>
-      </div>
-      <input type="file" id="avatar-file-input" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" hidden>
-      <p class="muted avatar-status hidden" id="avatar-status"></p>
     </div>
 
-  </section>
+    <div class="profile-avatar-section">
+      <div class="profile-avatar-wrap">
+        <button type="button" class="avatar-clickable" id="avatar-btn"
+                aria-haspopup="menu" aria-expanded="false" aria-controls="avatar-menu"
+                title="Profile picture options">
+          {% if profile.avatar %}
+            <img src="{{ profile.avatar.url }}" alt="{{ profile.display_name }}" id="avatar-preview-img">
+          {% else %}
+            <span class="avatar-initials avatar-initials-lg" id="avatar-initials">{{ profile.display_name|first|upper }}</span>
+          {% endif %}
+          <span class="avatar-overlay">Options</span>
+        </button>
 
-  <aside class="card profile-side">
-    <h3>Account</h3>
-    <dl class="profile-details">
-      <dt>Username</dt><dd>@{{ user.username }}</dd>
-      <dt>Member since</dt><dd>{{ user.date_joined|date:"M Y" }}</dd>
-    </dl>
-    <form method="post" action="{% url 'logout' %}" class="logout-form">
-      {% csrf_token %}
-      <button type="submit" class="btn btn-danger btn-block">Log out</button>
-    </form>
+        <div class="avatar-menu hidden" id="avatar-menu" role="menu">
+          <button type="button" class="avatar-menu-item" id="view-avatar-option" role="menuitem"
+                  {% if not profile.avatar %}disabled{% endif %}>
+            View profile picture
+          </button>
+          <button type="button" class="avatar-menu-item" id="change-avatar-option" role="menuitem">
+            Change profile picture
+          </button>
+        </div>
+      </div>
 
-    <a href="{% url 'dashboard' %}" class="back-link">&larr; Back to dashboard</a>
-  </aside>
+      <div class="profile-meta">
+        <strong>{{ profile.display_name }}</strong>
+        <span class="muted profile-meta-sub">@{{ user.username }}</span>
+      </div>
 
-  <section class="card drive-section">
-    <h3>Google Drive</h3>
-    {% if cloud_account %}
-      <p><strong>Connected</strong> as {{ cloud_account.provider_email|default:"your Google account" }}</p>
-      <p class="muted">Your documents are stored in the <code>StudyHub</code> folder in your Drive:
-      <code>My Documents</code> for your library and <code>Shared</code> for files sent to you.
-      This server keeps only references to the files, never the documents themselves.</p>
-      {% if local_material_count %}
-      <form method="post" action="{% url 'google-migrate' %}" class="profile-form">
-        {% csrf_token %}
-        <p class="muted">You still have {{ local_material_count }} document(s) stored on this server.
-        Move them into your Google Drive now:</p>
-        <button type="submit" class="btn btn-primary">Move my documents to Google Drive</button>
-      </form>
-      {% endif %}
-      <form method="post" action="{% url 'google-disconnect' %}" class="profile-form">
-        {% csrf_token %}
-        <button type="submit" class="btn btn-danger">Disconnect Google Drive</button>
-      </form>
-    {% else %}
-      <p class="muted">Connect Google Drive to store your documents in your own account.
-      StudyHub creates <code>StudyHub/My Documents</code> and <code>StudyHub/Shared</code> folders there.</p>
-      <a class="btn btn-primary" href="{% url 'google-connect' %}">Connect Google Drive</a>
-      {% if not google_drive_configured %}
-      <p class="muted">Server setup needed first: an admin must add the Google OAuth
-      credentials (site admins: <a href="{% url 'google-setup' %}">Google Drive setup</a>) —
-      or set <code>GOOGLE_DRIVE_CLIENT_ID</code> / <code>GOOGLE_DRIVE_CLIENT_SECRET</code>
-      in the server's <code>.env</code> (see <code>docs/google-drive-setup.md</code>).</p>
-      {% endif %}
-    {% endif %}
-  </section>
+      <input type="file" id="avatar-file-input" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" hidden>
+      <p class="muted avatar-status hidden" id="avatar-status" role="status" aria-live="polite"></p>
+    </div>
+  </header>
 
-  <section class="card security-section">
-    <h3>Sign-in &amp; security</h3>
-    <p class="muted" style="margin-bottom:1rem;">Change each item individually. To change password, enter current password plus new password and confirmation.</p>
+  <div class="profile-settings-shell">
+    <aside class="card profile-sidebar" aria-label="Profile settings navigation">
+      <div class="profile-sidebar-head">
+        <span class="profile-sidebar-title">Settings</span>
+        <button type="button" class="profile-sidebar-toggle" id="profile-sidebar-toggle"
+                aria-controls="profile-sidebar-nav" aria-expanded="true"
+                aria-label="Collapse settings menu" title="Collapse settings menu">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M15 18l-6-6 6-6"/>
+          </svg>
+        </button>
+      </div>
 
-    <form method="post" action="{% url 'save-profile-settings' %}" class="profile-form">
-      {% csrf_token %}
-      <label>Full name
-        {{ form.full_name }}
-        {% for error in form.full_name.errors %}<small class="error-text">{{ error }}</small>{% endfor %}
-      </label>
-      {% if form.non_field_errors %}
-        <div class="alert alert-error">{% for error in form.non_field_errors %}<p>{{ error }}</p>{% endfor %}</div>
-      {% endif %}
-      <button type="submit" class="btn btn-primary security-save">Save full name</button>
-    </form>
+      <nav class="profile-sidebar-nav" id="profile-sidebar-nav" aria-label="Profile settings sections">
+        <a href="#personal-information" class="profile-nav-item is-active" data-profile-tab="personal" aria-current="page" title="Personal info">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="8" r="4"/>
+            <path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"/>
+          </svg>
+          <span class="profile-nav-label">Personal info</span>
+        </a>
+        <a href="#password-security" class="profile-nav-item" data-profile-tab="security" title="Password &amp; security">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="4" y="10" width="16" height="11" rx="2"/>
+            <path d="M8 10V7a4 4 0 0 1 8 0v3"/>
+          </svg>
+          <span class="profile-nav-label">Password &amp; security</span>
+        </a>
+        <a href="#google-drive" class="profile-nav-item" data-profile-tab="drive" title="Google Drive">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M7 18h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.2 8.5 4.75 4.75 0 0 0 7 18Z"/>
+          </svg>
+          <span class="profile-nav-label">Google Drive</span>
+        </a>
+        <a href="#account" class="profile-nav-item" data-profile-tab="account" title="Account">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="14" rx="2"/>
+            <path d="M7 10h4M7 14h7"/>
+          </svg>
+          <span class="profile-nav-label">Account</span>
+        </a>
+      </nav>
+    </aside>
 
-    <form method="post" action="{% url 'change-username' %}" class="profile-form">
-      {% csrf_token %}
-      <label>Username
-        {{ username_form.username }}
-        {% for error in username_form.username.errors %}<small class="error-text">{{ error }}</small>{% endfor %}
-      </label>
-      {% if username_form.non_field_errors %}
-        <div class="alert alert-error">{% for error in username_form.non_field_errors %}<p>{{ error }}</p>{% endfor %}</div>
-      {% endif %}
-      <button type="submit" class="btn btn-primary security-save">Save username</button>
-    </form>
+    <div class="profile-panels">
+      <section class="card profile-section profile-panel profile-details-section is-active"
+               id="personal-information" data-profile-panel="personal"
+               aria-labelledby="profile-details-heading">
+        <div class="profile-section-head">
+          <h2 id="profile-details-heading">Personal information</h2>
+          <p class="muted">Choose the name and username shown on StudyHub. Save both together below.</p>
+        </div>
 
-    <form method="post" action="{% url 'change-password' %}" class="profile-form">
-      {% csrf_token %}
-      <label>Current password
-        {{ password_form.old_password }}
-        {% for error in password_form.old_password.errors %}<small class="error-text">{{ error }}</small>{% endfor %}
-      </label>
-      <label>New password
-        {{ password_form.new_password1 }}
-        {% for error in password_form.new_password1.errors %}<small class="error-text">{{ error }}</small>{% endfor %}
-        <small class="muted form-hint">At least 8 characters, not too common, not all numbers.</small>
-      </label>
-      <label>Confirm new password
-        {{ password_form.new_password2 }}
-        {% for error in password_form.new_password2.errors %}<small class="error-text">{{ error }}</small>{% endfor %}
-      </label>
-      {% if password_form.non_field_errors %}
-        <div class="alert alert-error">{% for error in password_form.non_field_errors %}<p>{{ error }}</p>{% endfor %}</div>
-      {% endif %}
-      <button type="submit" class="btn btn-primary security-save">Update password</button>
-    </form>
-  </section>
+        <form method="post" action="{% url 'save-profile-settings' %}" class="profile-form profile-details-form">
+          {% csrf_token %}
+          <div class="profile-field-grid">
+            <label>Full name
+              {{ form.full_name }}
+              {% for error in form.full_name.errors %}<small class="error-text">{{ error }}</small>{% endfor %}
+            </label>
+            <label>Username
+              {{ username_form.username }}
+              {% for error in username_form.username.errors %}<small class="error-text">{{ error }}</small>{% endfor %}
+            </label>
+          </div>
+          {% if form.non_field_errors or username_form.non_field_errors %}
+            <div class="alert alert-error">
+              {% for error in form.non_field_errors %}<p>{{ error }}</p>{% endfor %}
+              {% for error in username_form.non_field_errors %}<p>{{ error }}</p>{% endfor %}
+            </div>
+          {% endif %}
+          <button type="submit" class="btn btn-primary security-save">Save changes</button>
+        </form>
+      </section>
+
+      <section class="card profile-section security-section profile-panel"
+               id="password-security" data-profile-panel="security"
+               aria-labelledby="profile-security-heading">
+        <div class="profile-section-head">
+          <h2 id="profile-security-heading">Password &amp; security</h2>
+          <p class="muted">Enter your current password, then choose and confirm a new one.</p>
+        </div>
+
+        <form method="post" action="{% url 'change-password' %}" class="profile-form profile-password-form">
+          {% csrf_token %}
+          <div class="profile-password-grid">
+            <label class="profile-field profile-field--full">Current password
+              {{ password_form.old_password }}
+              {% for error in password_form.old_password.errors %}<small class="error-text">{{ error }}</small>{% endfor %}
+            </label>
+            <label class="profile-field">New password
+              {{ password_form.new_password1 }}
+              {% for error in password_form.new_password1.errors %}<small class="error-text">{{ error }}</small>{% endfor %}
+              <small class="muted form-hint">At least 8 characters, not too common, not all numbers.</small>
+            </label>
+            <label class="profile-field">Confirm new password
+              {{ password_form.new_password2 }}
+              {% for error in password_form.new_password2.errors %}<small class="error-text">{{ error }}</small>{% endfor %}
+            </label>
+          </div>
+          {% if password_form.non_field_errors %}
+            <div class="alert alert-error">{% for error in password_form.non_field_errors %}<p>{{ error }}</p>{% endfor %}</div>
+          {% endif %}
+          <button type="submit" class="btn btn-primary security-save">Update password</button>
+        </form>
+      </section>
+
+      <section class="card profile-section drive-section profile-panel"
+               id="google-drive" data-profile-panel="drive"
+               aria-labelledby="profile-drive-heading">
+        <div class="profile-section-head profile-section-head--row">
+          <div>
+            <h2 id="profile-drive-heading">Google Drive</h2>
+            <p class="muted">Document storage</p>
+          </div>
+          {% if cloud_account %}
+            <span class="profile-status-pill is-connected">Connected</span>
+          {% else %}
+            <span class="profile-status-pill">Not connected</span>
+          {% endif %}
+        </div>
+
+        {% if cloud_account %}
+          <div class="profile-status-row">
+            <span class="profile-status-label">Connected account</span>
+            <span class="profile-status-value">{{ cloud_account.provider_email|default:"your Google account" }}</span>
+          </div>
+          <p class="muted profile-help">Your documents are stored in the <code>StudyHub</code> folder in your Drive:
+          <code>My Documents</code> for your library and <code>Shared</code> for files sent to you.
+          This server keeps only references to the files, never the documents themselves.</p>
+          {% if local_material_count %}
+          <form method="post" action="{% url 'google-migrate' %}" class="profile-form">
+            {% csrf_token %}
+            <p class="muted profile-help">You still have {{ local_material_count }} document(s) stored on this server.
+            Move them into your Google Drive now:</p>
+            <button type="submit" class="btn btn-primary">Move my documents to Google Drive</button>
+          </form>
+          {% endif %}
+          <form method="post" action="{% url 'google-disconnect' %}" class="profile-form drive-disconnect">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-danger">Disconnect Google Drive</button>
+          </form>
+        {% else %}
+          <p class="muted profile-help">Connect Google Drive to store your documents in your own account.
+          StudyHub creates <code>StudyHub/My Documents</code> and <code>StudyHub/Shared</code> folders there.</p>
+          <a class="btn btn-primary drive-connect-btn" href="{% url 'google-connect' %}">Connect Google Drive</a>
+          {% if not google_drive_configured %}
+          <p class="muted profile-help profile-setup-note">Server setup needed first: an admin must add the Google OAuth
+          credentials (site admins: <a href="{% url 'google-setup' %}">Google Drive setup</a>) &mdash;
+          or set <code>GOOGLE_DRIVE_CLIENT_ID</code> / <code>GOOGLE_DRIVE_CLIENT_SECRET</code>
+          in the server's <code>.env</code> (see <code>docs/google-drive-setup.md</code>).</p>
+          {% endif %}
+        {% endif %}
+      </section>
+
+      <section class="card profile-section profile-side profile-panel"
+               id="account" data-profile-panel="account"
+               aria-labelledby="profile-account-heading">
+        <div class="profile-section-head">
+          <h2 id="profile-account-heading">Account</h2>
+          <p class="muted">Membership details and session.</p>
+        </div>
+        <dl class="profile-details">
+          <div class="profile-detail">
+            <dt>Username</dt>
+            <dd>@{{ user.username }}</dd>
+          </div>
+          <div class="profile-detail">
+            <dt>Member since</dt>
+            <dd>{{ user.date_joined|date:"M Y" }}</dd>
+          </div>
+        </dl>
+        <form method="post" action="{% url 'logout' %}" class="logout-form">
+          {% csrf_token %}
+          <p class="muted profile-help">Sign out of StudyHub on this device.</p>
+          <button type="submit" class="btn btn-danger">Log out</button>
+        </form>
+      </section>
+    </div>
+  </div>
 </div>
 
 <div class="modal-backdrop hidden" id="avatar-modal" role="dialog" aria-modal="true" aria-label="Profile picture">
@@ -147,5 +248,5 @@
 
 {% block scripts %}
 <script>window.CSRF_TOKEN = "{{ csrf_token }}";</script>
-<script src="{% static 'js/profile.js' %}?v=3"></script>
+<script src="{% static 'js/profile.js' %}?v=4"></script>
 {% endblock %}

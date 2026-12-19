@@ -18,11 +18,9 @@ const modalChangeBtn = document.getElementById("modal-change-btn");
 
 let hasPhoto = !!(viewOption && !viewOption.disabled);
 
-// Ensure profile opens at very top (below navbar), not scrolled to password section
+// Ensure profile opens at the top (below navbar) on navigation.
 if ("scrollRestoration" in history) history.scrollRestoration = "manual";
 window.addEventListener("DOMContentLoaded", () => {
-  // Remove any hash that would jump to password form
-  if (location.hash) history.replaceState(null, "", location.pathname + location.search);
   window.scrollTo({ top: 0, left: 0, behavior: "auto" });
 });
 window.addEventListener("load", () => window.scrollTo({ top: 0, left: 0, behavior: "auto" }));
@@ -150,3 +148,84 @@ function applyPhoto(url) {
     if (viewOption) viewOption.disabled = false;
   }
 }
+
+/* Settings sidebar + section switching */
+(function () {
+  const root = document.querySelector("[data-profile-settings]");
+  if (!root) return;
+
+  const toggle = document.getElementById("profile-sidebar-toggle");
+  const navItems = Array.from(root.querySelectorAll("[data-profile-tab]"));
+  const panels = Array.from(root.querySelectorAll("[data-profile-panel]"));
+  const COLLAPSE_KEY = "studyhub:profile-sidebar-collapsed";
+
+  function syncToggle() {
+    if (!toggle) return;
+    const collapsed = root.classList.contains("is-sidebar-collapsed");
+    const label = collapsed ? "Expand settings menu" : "Collapse settings menu";
+    toggle.setAttribute("aria-expanded", String(!collapsed));
+    toggle.setAttribute("aria-label", label);
+    toggle.title = label;
+  }
+
+  let collapsed = false;
+  try {
+    collapsed = localStorage.getItem(COLLAPSE_KEY) === "1";
+  } catch (e) {}
+  if (collapsed) root.classList.add("is-sidebar-collapsed");
+  syncToggle();
+
+  if (toggle) {
+    toggle.addEventListener("click", () => {
+      root.classList.toggle("is-sidebar-collapsed");
+      const nextCollapsed = root.classList.contains("is-sidebar-collapsed");
+      try {
+        localStorage.setItem(COLLAPSE_KEY, nextCollapsed ? "1" : "0");
+      } catch (e) {}
+      syncToggle();
+    });
+  }
+
+  if (!panels.length || !navItems.length) return;
+  root.classList.add("is-enhanced");
+
+  function panelFromHash() {
+    const hash = (window.location.hash || "").replace(/^#/, "");
+    const match = panels.find((panel) => panel.id === hash);
+    return match ? match.dataset.profilePanel : (root.dataset.defaultPanel || "personal");
+  }
+
+  function activatePanel(name, updateHash) {
+    let target = panels.find((panel) => panel.dataset.profilePanel === name);
+    if (!target) {
+      const fallback = root.dataset.defaultPanel || "personal";
+      target = panels.find((panel) => panel.dataset.profilePanel === fallback) || panels[0];
+    }
+
+    panels.forEach((panel) => {
+      const active = panel === target;
+      panel.classList.toggle("is-active", active);
+      panel.hidden = !active;
+    });
+    navItems.forEach((item) => {
+      const active = item.dataset.profileTab === target.dataset.profilePanel;
+      item.classList.toggle("is-active", active);
+      if (active) item.setAttribute("aria-current", "page");
+      else item.removeAttribute("aria-current");
+    });
+
+    if (updateHash && target.id) {
+      window.history.replaceState(null, "", `#${target.id}`);
+    }
+  }
+
+  navItems.forEach((item) => {
+    item.addEventListener("click", (event) => {
+      event.preventDefault();
+      activatePanel(item.dataset.profileTab, true);
+    });
+  });
+
+  window.addEventListener("hashchange", () => activatePanel(panelFromHash(), false));
+  activatePanel(panelFromHash(), false);
+})();

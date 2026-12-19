@@ -298,6 +298,9 @@ class TopicViewSet(viewsets.ModelViewSet):
         serializer.save(order=order)
 
     def perform_update(self, serializer):
+        new_subject = serializer.validated_data.get("subject")
+        if new_subject is not None and new_subject.owner != self.request.user:
+            raise PermissionDenied("Not your subject.")
         topic = serializer.save()
         if topic.google_folder_id:
             account = _cloud_account_for(self.request.user)

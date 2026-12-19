@@ -2891,7 +2891,7 @@ class GoogleDriveTests(TestCase):
 
         self.client.force_login(self.sender)
         page = self.client.get(reverse("dashboard"))
-        self.assertContains(page, "js/dashboard.js?v=37")
+        self.assertContains(page, "js/dashboard.js?v=45")
         self.assertNotContains(page, "accounts.google.com/gsi/client")
         # Google Picker validates restricted keys against the embedding
         # page's Referer; Django's default same-origin header breaks it.
@@ -3701,6 +3701,82 @@ class MaterialMoveTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.cloud_doc.refresh_from_db()
         self.assertEqual(self.cloud_doc.topic_id, self.topic_a.id)
+
+
+class TopicRenameTests(TestCase):
+    """Editing a topic title from the subject page (PATCH /api/topics/<id>/)."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user("topicrenameowner", password="test12345")
+        self.stranger = User.objects.create_user("topicrenamestranger", password="test12345")
+        self.subject = Subject.objects.create(
+            owner=self.owner, name="Biology", class_level="G1"
+        )
+        self.topic = Topic.objects.create(subject=self.subject, name="Cells")
+        self.other_topic = Topic.objects.create(subject=self.subject, name="Genes")
+        self.client.force_login(self.owner)
+
+    def _patch(self, name, topic_id=None, client=None):
+        target = self.topic if topic_id is None else topic_id
+        target_id = target.pk if hasattr(target, "pk") else target
+        return (client or self.client).patch(
+            f"/api/topics/{target_id}/",
+            data=json.dumps({"name": name}),
+            content_type="application/json",
+        )
+
+    def test_owner_can_rename_topic_title(self):
+        response = self._patch("Cell Division")
+        self.assertEqual(response.status_code, 200, response.content[:300])
+        self.assertEqual(response.json()["name"], "Cell Division")
+        self.topic.refresh_from_db()
+        self.assertEqual(self.topic.name, "Cell Division")
+        listed = self.client.get("/api/topics/").json()
+        names = {item["id"]: item["name"] for item in listed}
+        self.assertEqual(names[self.topic.id], "Cell Division")
+
+    def test_rename_rejects_blank_duplicate_or_oversized_title(self):
+        for bad in ("   ", "Genes", "x" * 201):
+            response = self._patch(bad)
+            self.assertEqual(
+                response.status_code, 400, f"{bad!r}: {response.content[:300]}"
+            )
+        self.topic.refresh_from_db()
+        self.assertEqual(self.topic.name, "Cells")
+
+    def test_rename_rejects_other_users_topic_and_subject(self):
+        stranger_subject = Subject.objects.create(
+            owner=self.stranger, name="Private", class_level="G1"
+        )
+        stranger_topic = Topic.objects.create(subject=stranger_subject, name="Hidden")
+        response = self._patch("Hijacked", topic_id=stranger_topic)
+        self.assertEqual(response.status_code, 404)
+        stranger_topic.refresh_from_db()
+        self.assertEqual(stranger_topic.name, "Hidden")
+        response = self.client.patch(
+            f"/api/topics/{self.topic.id}/",
+            data=json.dumps({"name": "Moved", "subject": stranger_subject.id}),
+            content_type="application/json",
+        )
+        self.assertIn(response.status_code, (400, 403))
+        self.topic.refresh_from_db()
+        self.assertEqual(self.topic.name, "Cells")
+        self.assertEqual(self.topic.subject_id, self.subject.id)
+
+    def test_rename_updates_drive_folder_name_when_present(self):
+        CloudAccount.objects.create(
+            user=self.owner, provider_email="topicrename@example.com"
+        )
+        self.topic.google_folder_id = "topic-folder-1"
+        self.topic.save(update_fields=["google_folder_id"])
+        renamed = []
+        fake = SimpleNamespace(
+            rename_file=lambda file_id, name: renamed.append((file_id, name))
+        )
+        with patch("materials.views.drive_client_for", return_value=fake):
+            response = self._patch("Cell Division")
+        self.assertEqual(response.status_code, 200, response.content[:300])
+        self.assertEqual(renamed, [("topic-folder-1", "Cell Division")])
 
 
 class SubjectReorderTests(TestCase):

@@ -16,12 +16,67 @@ class AccountSecurityTests(TestCase):
         self.assertContains(response, 'name="new_password1"')
         self.assertContains(response, 'name="new_password2"')
         self.assertContains(response, 'class="btn btn-primary security-save"')
-        # New requirement: each field can be changed individually via its own form
+        # Name and username share one form; password keeps its own form.
         self.assertContains(response, 'action="%s"' % reverse("save-profile-settings"))
-        self.assertContains(response, 'action="%s"' % reverse("change-username"))
         self.assertContains(response, 'action="%s"' % reverse("change-password"))
+        self.assertNotContains(response, 'action="%s"' % reverse("change-username"))
         # Password fields must be togglable via eye button (handled by JS globally)
         self.assertContains(response, 'password_toggle.js')
+
+    def test_profile_page_groups_settings_into_collapsible_sidebar_panels(self):
+        response = self.client.get(reverse("profile"))
+        self.assertContains(response, 'class="profile-layout profile-settings"')
+        self.assertContains(response, "data-profile-settings")
+        self.assertContains(response, 'id="profile-sidebar-toggle"')
+        self.assertContains(response, 'class="card profile-sidebar"')
+        self.assertContains(response, 'class="profile-sidebar-nav"')
+        for panel in ("personal", "security", "drive", "account"):
+            self.assertContains(response, f'data-profile-panel="{panel}"')
+            self.assertContains(response, f'data-profile-tab="{panel}"')
+        self.assertContains(
+            response,
+            'class="card profile-section profile-panel profile-details-section is-active"',
+        )
+        self.assertContains(
+            response, 'class="card profile-section security-section profile-panel"'
+        )
+        self.assertContains(
+            response, 'class="card profile-section drive-section profile-panel"'
+        )
+        self.assertContains(
+            response, 'class="card profile-section profile-side profile-panel"'
+        )
+        self.assertContains(response, 'class="profile-field-grid"')
+        self.assertContains(response, 'class="profile-password-grid"')
+        # One save action for personal info, plus password/account controls.
+        self.assertContains(response, "Save changes")
+        self.assertContains(response, "Update password")
+        self.assertContains(response, "Log out")
+        # Redundant per-field save buttons and the back link stay removed.
+        self.assertNotContains(response, "Save full name")
+        self.assertNotContains(response, "Save username")
+        self.assertNotContains(response, "Back to dashboard")
+
+    def test_save_profile_settings_updates_name_and_username_together(self):
+        response = self.client.post(
+            reverse("save-profile-settings"),
+            {"full_name": "Robert Smith", "username": "robert"},
+        )
+        self.assertRedirects(response, reverse("profile"))
+        self.user.refresh_from_db()
+        self.user.profile.refresh_from_db()
+        self.assertEqual(self.user.username, "robert")
+        self.assertEqual(self.user.profile.full_name, "Robert Smith")
+
+    def test_save_profile_settings_keeps_personal_panel_on_error(self):
+        response = self.client.post(
+            reverse("save-profile-settings"),
+            {"full_name": "Robert Smith", "username": "not ok!"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'data-default-panel="personal"')
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.username, "bob")
 
     def test_change_username_success(self):
         response = self.client.post(
@@ -56,6 +111,7 @@ class AccountSecurityTests(TestCase):
             },
         )
         self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'data-default-panel="security"')
         self.assertNotContains(response, "Password changed.")
         self.user.refresh_from_db()
         self.assertTrue(self.user.check_password("oldpass12345"))
@@ -250,7 +306,7 @@ class NavbarUiTests(TestCase):
         # Clearing must reset subjects too, not keep them selected.
         self.assertIn("setBubbleSelection({topics: [], materials: [], subjects: []});", js)
         response = self.client.get(reverse("dashboard"))
-        self.assertContains(response, "dashboard.js?v=44")
+        self.assertContains(response, "dashboard.js?v=45")
 
     def test_dashboard_drag_drop_supports_moving_docs_and_reordering_subjects(self):
         from django.conf import settings as dj_settings
@@ -284,8 +340,8 @@ class NavbarUiTests(TestCase):
         self.assertIn("event.clientY > lowest", js)
         self.assertIn("sourceTopicId: Number(li.dataset.topicId)", js)
         response = self.client.get(reverse("dashboard"))
-        self.assertContains(response, "dashboard.js?v=44")
-        self.assertContains(response, "ui-refresh.css?v=18")
+        self.assertContains(response, "dashboard.js?v=45")
+        self.assertContains(response, "ui-refresh.css?v=20")
 
     def test_dashboard_drag_drop_reorders_documents_within_a_topic(self):
         from django.conf import settings as dj_settings
@@ -310,3 +366,85 @@ class NavbarUiTests(TestCase):
             ".material-list li.material-row.material-drop-after",
         ]:
             self.assertIn(snippet, css)
+
+    def test_subject_page_topic_controls_are_collapsible_and_editable(self):
+        from django.conf import settings as dj_settings
+
+        response = self.client.get(reverse("dashboard"))
+        # Add Topic composer is collapsed behind its own toggle.
+        self.assertContains(response, 'id="topic-composer"')
+        self.assertContains(response, 'class="card topic-composer"')
+        self.assertContains(response, 'id="topic-form-toggle"')
+        self.assertContains(response, 'aria-controls="topic-form"')
+        self.assertContains(response, 'id="topic-form" class="form-row hidden" hidden')
+        self.assertContains(response, "Add Topic")
+        # Add material panel starts compact and opens from its toggle.
+        self.assertContains(response, 'class="topic-add-toggle"')
+        self.assertContains(response, 'class="topic-add-body hidden" hidden')
+        self.assertContains(response, 'class="upload-form form-row"')
+        self.assertContains(response, 'class="url-upload-form form-row"')
+        # Topic viewer button is replaced by inline title editing.
+        self.assertNotContains(response, "Open topic viewer")
+        self.assertNotContains(response, 'class="topic-viewer')
+        self.assertContains(response, 'class="topic-edit btn btn-ghost btn-sm"')
+        self.assertContains(response, 'class="topic-rename-form hidden" hidden')
+        self.assertContains(response, 'class="topic-rename-input"')
+        self.assertContains(response, "dashboard.js?v=45")
+        self.assertContains(response, "ui-refresh.css?v=20")
+        self.assertContains(response, "polish.css?v=3")
+        self.assertContains(response, "responsive.css?v=5")
+
+        js = (dj_settings.BASE_DIR / "static" / "js" / "dashboard.js").read_text(
+            encoding="utf-8"
+        )
+        for snippet in [
+            "topic-form-toggle",
+            "topic-add-toggle",
+            "topic-add-body-",
+            "topic-edit",
+            "topic-rename-form",
+            "topic-rename-input",
+            "Could not rename topic",
+            "api(`${API}/topics/${topic.id}/`",
+        ]:
+            self.assertIn(snippet, js)
+        polish_css = (
+            dj_settings.BASE_DIR / "static" / "css" / "polish.css"
+        ).read_text(encoding="utf-8")
+        for snippet in [
+            ".topic-composer-toggle",
+            ".topic-add-toggle",
+            ".topic-add-body[hidden]",
+            ".topic-rename-form",
+            ".topic-card.is-editing",
+        ]:
+            self.assertIn(snippet, polish_css)
+
+    def test_profile_settings_sidebar_is_collapsible_and_switches_panels(self):
+        from django.conf import settings as dj_settings
+
+        js = (dj_settings.BASE_DIR / "static" / "js" / "profile.js").read_text(
+            encoding="utf-8"
+        )
+        css = self._css()
+        for snippet in [
+            "profile-sidebar-toggle",
+            "is-sidebar-collapsed",
+            "studyhub:profile-sidebar-collapsed",
+            "data-profile-panel",
+            "activatePanel",
+            'setAttribute("aria-expanded"',
+            "hashchange",
+        ]:
+            self.assertIn(snippet, js)
+        for snippet in [
+            ".profile-settings-shell",
+            ".profile-settings.is-sidebar-collapsed .profile-settings-shell",
+            ".profile-sidebar-nav",
+            ".profile-panel[hidden]",
+            ".profile-settings.is-enhanced .profile-panel.is-active",
+            ".profile-field-grid",
+        ]:
+            self.assertIn(snippet, css)
+        response = self.client.get(reverse("profile"))
+        self.assertContains(response, "js/profile.js?v=4")
