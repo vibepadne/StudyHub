@@ -442,11 +442,64 @@ class MaterialViewSet(viewsets.ModelViewSet):
                         ]
                     }
                 )
-        serializer.save()
+        if moving:
+            highest = Material.objects.filter(topic=new_topic).aggregate(
+                highest=Max("order")
+            )["highest"]
+            # A document moved to another topic appends to the end there.
+            serializer.save(order=0 if highest is None else highest + 1)
+        else:
+            serializer.save()
 
     def perform_destroy(self, instance):
         _delete_cloud_files(instance)
         instance.delete()
+
+    @action(detail=False, methods=["post"])
+    def reorder(self, request):
+        """Persist the document order inside one topic of the user's subject."""
+        raw_topic = request.data.get("topic")
+        if not str(raw_topic or "").isdigit():
+            return Response(
+                {"topic": ["Choose a topic to reorder."]}, status=400
+            )
+        raw = request.data.get("order")
+        if not isinstance(raw, list):
+            return Response(
+                {"order": ["Provide an ordered list of document ids."]},
+                status=400,
+            )
+        try:
+            ids = [int(value) for value in raw]
+        except (TypeError, ValueError):
+            return Response(
+                {"order": ["Document ids must be whole numbers."]}, status=400
+            )
+        topic = Topic.objects.filter(
+            pk=int(raw_topic), subject__owner=request.user
+        ).first()
+        if topic is None:
+            return Response({"topic": ["Topic not found."]}, status=404)
+        materials = list(
+            Material.objects.filter(topic=topic, owner=request.user)
+        )
+        by_id = {material.id: material for material in materials}
+        if len(ids) != len(set(ids)) or set(ids) != set(by_id):
+            return Response(
+                {
+                    "order": [
+                        "Order must include each document in this topic exactly once."
+                    ]
+                },
+                status=400,
+            )
+        with transaction.atomic():
+            for position, material_id in enumerate(ids):
+                material = by_id[material_id]
+                if material.order != position:
+                    material.order = position
+                    material.save(update_fields=["order"])
+        return Response({"topic": topic.id, "order": ids})
 
     @action(detail=False, methods=["get"])
     def types(self, request):

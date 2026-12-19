@@ -1388,6 +1388,16 @@ body.viewer-page .flash-message {
   box-shadow: 0 0 0 2px var(--ui-accent-soft), var(--shadow-lift);
 }
 
+.material-list li.material-row.material-drop-before {
+  background: color-mix(in srgb, var(--ui-accent) 8%, transparent);
+  box-shadow: inset 0 2px 0 var(--ui-accent);
+}
+
+.material-list li.material-row.material-drop-after {
+  background: color-mix(in srgb, var(--ui-accent) 8%, transparent);
+  box-shadow: inset 0 -2px 0 var(--ui-accent);
+}
+
 .upload-form {
   border-top: 1px dashed var(--ui-line-strong);
   padding-top: 0.9rem;

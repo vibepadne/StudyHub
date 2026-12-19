@@ -223,6 +223,9 @@ class Material(models.Model):
     topic = models.ForeignKey(
         Topic, on_delete=models.CASCADE, related_name="materials"
     )
+    # Custom in-topic order (0-based). Existing rows default to 0 and still
+    # fall back to uploaded_at, so the migration preserves their old order.
+    order = models.PositiveIntegerField(default=0)
     owner = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="materials"
     )
@@ -261,7 +264,7 @@ class Material(models.Model):
     uploaded_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        ordering = ["uploaded_at"]
+        ordering = ["order", "uploaded_at", "id"]
 
     def __str__(self):
         return self.title
@@ -270,6 +273,12 @@ class Material(models.Model):
         if not self.file_type:
             ext = os.path.splitext(self.source_name)[1].lower()
             self.file_type = EXTENSION_MAP.get(ext, "other")
+        # New documents land at the end of their topic's custom order.
+        if self._state.adding and not self.order:
+            highest = Material.objects.filter(topic_id=self.topic_id).aggregate(
+                highest=models.Max("order")
+            )["highest"]
+            self.order = 0 if highest is None else highest + 1
         super().save(*args, **kwargs)
 
     @property

@@ -250,7 +250,7 @@ class NavbarUiTests(TestCase):
         # Clearing must reset subjects too, not keep them selected.
         self.assertIn("setBubbleSelection({topics: [], materials: [], subjects: []});", js)
         response = self.client.get(reverse("dashboard"))
-        self.assertContains(response, "dashboard.js?v=43")
+        self.assertContains(response, "dashboard.js?v=44")
 
     def test_dashboard_drag_drop_supports_moving_docs_and_reordering_subjects(self):
         from django.conf import settings as dj_settings
@@ -284,5 +284,29 @@ class NavbarUiTests(TestCase):
         self.assertIn("event.clientY > lowest", js)
         self.assertIn("sourceTopicId: Number(li.dataset.topicId)", js)
         response = self.client.get(reverse("dashboard"))
-        self.assertContains(response, "dashboard.js?v=43")
-        self.assertContains(response, "ui-refresh.css?v=17")
+        self.assertContains(response, "dashboard.js?v=44")
+        self.assertContains(response, "ui-refresh.css?v=18")
+
+    def test_dashboard_drag_drop_reorders_documents_within_a_topic(self):
+        from django.conf import settings as dj_settings
+
+        js = (dj_settings.BASE_DIR / "static" / "js" / "dashboard.js").read_text(
+            encoding="utf-8"
+        )
+        css = self._css()
+        for snippet in [
+            "planMaterialReorder",
+            "reorderMaterialInTopic",
+            "persistMaterialOrder",
+            "/materials/reorder/",
+            "material-drop-before",
+            "material-drop-after",
+            "targetRow.nextElementSibling",
+            "materialRowsIn(topicCard)",
+        ]:
+            self.assertIn(snippet, js)
+        for snippet in [
+            ".material-list li.material-row.material-drop-before",
+            ".material-list li.material-row.material-drop-after",
+        ]:
+            self.assertIn(snippet, css)

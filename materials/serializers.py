@@ -16,12 +16,12 @@ class MaterialSerializer(serializers.ModelSerializer):
         model = Material
         fields = [
             "id", "topic", "topic_name", "subject_id", "subject_name",
-            "title", "file", "file_type", "icon", "uploaded_at",
+            "order", "title", "file", "file_type", "icon", "uploaded_at",
             "storage_provider", "external_name", "external_size",
             "drive_web_view_link",
         ]
         read_only_fields = [
-            "id", "uploaded_at", "file_type",
+            "id", "order", "uploaded_at", "file_type",
             "storage_provider", "external_name", "external_size",
             "drive_web_view_link",
         ]

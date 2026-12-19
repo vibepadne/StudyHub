@@ -17,6 +17,7 @@ const state = {
 };
 let subjectDragJustEnded = 0;
 let subjectOrderSaving = false;
+let materialOrderSaving = false;
 
 function getBubbleSelection() {
   try {
@@ -888,7 +889,7 @@ function materialListItem(m, topicId, topicCard) {
     m.subject_id || topicCard?.dataset.subjectId || state.currentSubject?.id || ""
   );
   li.innerHTML = `
-    <span class="material-drag-handle" title="Drag to another topic" aria-hidden="true">
+    <span class="material-drag-handle" title="Drag to reorder or move to another topic" aria-hidden="true">
       <svg viewBox="0 0 10 16" width="10" height="16" fill="currentColor" focusable="false">
         <circle cx="2" cy="3" r="1.25"/><circle cx="8" cy="3" r="1.25"/>
         <circle cx="2" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/>
@@ -898,6 +899,10 @@ function materialListItem(m, topicId, topicCard) {
     <label class="bubble-material-check" title="Select document for Bubble Share"><input type="checkbox" class="bubble-material-select" aria-label="Select document"></label>
     <a href="/viewer/topic/${topicId}/?material=${m.id}" draggable="false"><span class="file-chip">${esc(m.file_type)}</span> ${esc(m.title)}</a>`;
   li.addEventListener("dragstart", (event) => {
+    if (materialOrderSaving || event.target?.closest?.("input")) {
+      event.preventDefault();
+      return;
+    }
     // Read the current topic from the row itself: a document may be moved
     // more than once without a reload, so the closure's original topicId
     // would be stale and reject valid subsequent moves.
@@ -945,40 +950,177 @@ function clearMaterialDropIndicators() {
   document
     .querySelectorAll(".topic-card.material-drop-target")
     .forEach((card) => card.classList.remove("material-drop-target"));
+  document
+    .querySelectorAll(".material-row.material-drop-before, .material-row.material-drop-after")
+    .forEach((row) =>
+      row.classList.remove("material-drop-before", "material-drop-after")
+    );
+}
+
+function materialRowsIn(topicCard) {
+  return Array.from(topicCard.querySelectorAll(".material-list > .material-row"));
+}
+
+function planMaterialReorder(topicCard, event, dragged) {
+  const rows = materialRowsIn(topicCard);
+  const draggedRow = rows.find(
+    (row) => Number(row.dataset.materialId) === Number(dragged.materialId)
+  );
+  if (!draggedRow || rows.length < 2) return null;
+  const targetRow = event.target?.closest?.(".material-row");
+  let beforeRow = null;
+  let indicatorRow = null;
+  let placement = null;
+  if (targetRow && targetRow !== draggedRow && topicCard.contains(targetRow)) {
+    const targetIndex = rows.indexOf(targetRow);
+    if (targetIndex === -1) return null;
+    const draggedIndex = rows.indexOf(draggedRow);
+    if (targetIndex < draggedIndex) {
+      beforeRow = targetRow;
+      indicatorRow = targetRow;
+      placement = "before";
+    } else {
+      beforeRow = targetRow.nextElementSibling;
+      indicatorRow = targetRow;
+      placement = "after";
+    }
+  } else if (targetRow === draggedRow) {
+    return null;
+  } else {
+    // Pointer is over the topic header, a gap or list padding: insert above
+    // the first row whose middle is below the pointer, otherwise at the end.
+    const others = rows.filter((row) => row !== draggedRow);
+    if (!others.length) return null;
+    const nextRow = others.find((row) => {
+      const rect = row.getBoundingClientRect();
+      return event.clientY < rect.top + rect.height / 2;
+    });
+    if (nextRow) {
+      beforeRow = nextRow;
+      indicatorRow = nextRow;
+      placement = "before";
+    } else {
+      const last = others[others.length - 1];
+      beforeRow = last.nextElementSibling;
+      indicatorRow = last;
+      placement = "after";
+    }
+  }
+  const noChange =
+    beforeRow === draggedRow || beforeRow === draggedRow.nextElementSibling;
+  return { kind: "reorder", beforeRow, indicatorRow, placement, noChange };
+}
+
+function resolveMaterialDrop(topicCard, topic, event) {
+  const dragged = state.draggedMaterial;
+  if (!dragged || materialOrderSaving) return null;
+  if (Number(dragged.subjectId) !== Number(topic.subject)) return null;
+  if (Number(dragged.sourceTopicId) === Number(topic.id)) {
+    return planMaterialReorder(topicCard, event, dragged);
+  }
+  return { kind: "move" };
 }
 
 function setupTopicDropZone(topicCard, topic) {
-  const canAccept = () => {
-    const dragged = state.draggedMaterial;
-    if (!dragged) return false;
-    return (
-      Number(dragged.subjectId) === Number(topic.subject) &&
-      Number(dragged.sourceTopicId) !== Number(topic.id)
-    );
-  };
-  topicCard.addEventListener("dragenter", (event) => {
-    if (!canAccept()) return;
-    event.preventDefault();
-    topicCard.classList.add("material-drop-target");
-  });
-  topicCard.addEventListener("dragover", (event) => {
-    if (!canAccept()) return;
+  const showDropState = (event) => {
+    const plan = resolveMaterialDrop(topicCard, topic, event);
+    if (!plan) return null;
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
-    topicCard.classList.add("material-drop-target");
+    clearMaterialDropIndicators();
+    if (plan.kind === "move") {
+      topicCard.classList.add("material-drop-target");
+    } else if (!plan.noChange && plan.indicatorRow) {
+      plan.indicatorRow.classList.add(
+        plan.placement === "before" ? "material-drop-before" : "material-drop-after"
+      );
+    }
+    return plan;
+  };
+  topicCard.addEventListener("dragenter", (event) => {
+    showDropState(event);
+  });
+  topicCard.addEventListener("dragover", (event) => {
+    showDropState(event);
   });
   topicCard.addEventListener("dragleave", (event) => {
     if (!topicCard.contains(event.relatedTarget)) {
-      topicCard.classList.remove("material-drop-target");
+      clearMaterialDropIndicators();
     }
   });
   topicCard.addEventListener("drop", (event) => {
-    if (!canAccept()) return;
+    const plan = resolveMaterialDrop(topicCard, topic, event);
+    if (!plan) return;
     event.preventDefault();
     const dragged = { ...state.draggedMaterial };
-    topicCard.classList.remove("material-drop-target");
-    moveMaterialToTopic(dragged, topic);
+    clearMaterialDropIndicators();
+    if (plan.kind === "move") {
+      moveMaterialToTopic(dragged, topic);
+    } else if (!plan.noChange) {
+      reorderMaterialInTopic(topicCard, topic, dragged, plan);
+    }
   });
+}
+
+function reorderMaterialInTopic(topicCard, topic, dragged, plan) {
+  const rows = materialRowsIn(topicCard);
+  const draggedRow = rows.find(
+    (row) => Number(row.dataset.materialId) === Number(dragged.materialId)
+  );
+  if (!draggedRow) return;
+  const originalParent = draggedRow.parentNode;
+  const originalNextSibling = draggedRow.nextSibling;
+  const beforeRow =
+    plan.beforeRow && plan.beforeRow.parentNode === originalParent
+      ? plan.beforeRow
+      : null;
+  if (beforeRow === draggedRow || beforeRow === draggedRow.nextElementSibling) {
+    return;
+  }
+  const previousIds = rows.map((row) => Number(row.dataset.materialId));
+  originalParent.insertBefore(draggedRow, beforeRow);
+  const nextIds = materialRowsIn(topicCard).map((row) =>
+    Number(row.dataset.materialId)
+  );
+  if (nextIds.join(",") === previousIds.join(",")) return;
+  persistMaterialOrder(
+    topic,
+    nextIds,
+    draggedRow,
+    originalParent,
+    originalNextSibling
+  );
+}
+
+async function persistMaterialOrder(
+  topic,
+  order,
+  movedRow,
+  originalParent,
+  originalNextSibling
+) {
+  materialOrderSaving = true;
+  try {
+    await api(`${API}/materials/reorder/`, {
+      method: "POST",
+      headers: { ...opts_headers(), "Content-Type": "application/json" },
+      body: JSON.stringify({ topic: topic.id, order }),
+    });
+    showInstantToast("Document order saved");
+  } catch (err) {
+    if (
+      originalParent &&
+      originalNextSibling &&
+      originalNextSibling.parentNode === originalParent
+    ) {
+      originalParent.insertBefore(movedRow, originalNextSibling);
+    } else if (originalParent) {
+      originalParent.appendChild(movedRow);
+    }
+    showInstantToast(`Could not save document order: ${err.message}`, "error");
+  } finally {
+    materialOrderSaving = false;
+  }
 }
 
 function updateTopicFileCount(topicCard, delta) {

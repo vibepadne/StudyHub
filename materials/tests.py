@@ -3781,3 +3781,174 @@ class SubjectReorderTests(TestCase):
         self.assertEqual(self.foreign.order, 0)
 
 
+class MaterialReorderTests(TestCase):
+    """Reordering documents inside one topic and appending moved documents."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user("matorderowner", password="test12345")
+        self.stranger = User.objects.create_user(
+            "matorderstranger", password="test12345"
+        )
+        self.subject = Subject.objects.create(
+            owner=self.owner, name="Biology", class_level="G1"
+        )
+        self.topic = Topic.objects.create(subject=self.subject, name="Cells")
+        self.other_topic = Topic.objects.create(subject=self.subject, name="Genes")
+        self.first = Material.objects.create(
+            topic=self.topic, owner=self.owner, title="First", file_type="doc"
+        )
+        self.second = Material.objects.create(
+            topic=self.topic, owner=self.owner, title="Second", file_type="doc"
+        )
+        self.third = Material.objects.create(
+            topic=self.topic, owner=self.owner, title="Third", file_type="doc"
+        )
+        self.other_doc = Material.objects.create(
+            topic=self.other_topic,
+            owner=self.owner,
+            title="Other topic doc",
+            file_type="doc",
+        )
+        self.stranger_subject = Subject.objects.create(
+            owner=self.stranger, name="Intruder", class_level="G1"
+        )
+        self.stranger_topic = Topic.objects.create(
+            subject=self.stranger_subject, name="Secret"
+        )
+        self.stranger_doc = Material.objects.create(
+            topic=self.stranger_topic,
+            owner=self.stranger,
+            title="Secret doc",
+            file_type="doc",
+        )
+        self.client.force_login(self.owner)
+
+    def _reorder(self, order, topic=None):
+        return self.client.post(
+            "/api/materials/reorder/",
+            data=json.dumps(
+                {
+                    "topic": self.topic.id if topic is None else topic,
+                    "order": order,
+                }
+            ),
+            content_type="application/json",
+        )
+
+    def test_new_materials_get_sequential_orders_per_topic(self):
+        self.assertEqual(
+            [m.order for m in [self.first, self.second, self.third]], [0, 1, 2]
+        )
+        self.assertEqual(self.other_doc.order, 0)
+        self.assertEqual(self.stranger_doc.order, 0)
+
+    def test_reorder_persists_order_for_api_and_topic_viewer(self):
+        ids = [self.third.id, self.first.id, self.second.id]
+        response = self._reorder(ids)
+        self.assertEqual(response.status_code, 200, response.content[:300])
+        self.assertEqual(response.json(), {"topic": self.topic.id, "order": ids})
+        for position, material in enumerate([self.third, self.first, self.second]):
+            material.refresh_from_db()
+            self.assertEqual(material.order, position)
+        listed = self.client.get(f"/api/materials/?topic={self.topic.id}").json()
+        self.assertEqual([item["id"] for item in listed], ids)
+        self.assertEqual([item["order"] for item in listed], [0, 1, 2])
+        page = self.client.get(reverse("topic-viewer", args=[self.topic.id]))
+        content = page.content.decode()
+        self.assertLess(content.index("Third"), content.index("First"))
+        self.assertLess(content.index("First"), content.index("Second"))
+
+    def test_new_and_moved_material_append_to_destination_order(self):
+        self._reorder([self.third.id, self.first.id, self.second.id])
+        fourth = Material.objects.create(
+            topic=self.topic, owner=self.owner, title="Fourth", file_type="doc"
+        )
+        self.assertEqual(fourth.order, 3)
+        listed = self.client.get(f"/api/materials/?topic={self.topic.id}").json()
+        self.assertEqual(
+            [item["id"] for item in listed],
+            [self.third.id, self.first.id, self.second.id, fourth.id],
+        )
+        response = self.client.patch(
+            f"/api/materials/{self.first.id}/",
+            data=json.dumps({"topic": self.other_topic.id}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200, response.content[:300])
+        self.first.refresh_from_db()
+        self.assertEqual(self.first.topic_id, self.other_topic.id)
+        self.assertEqual(self.first.order, 1)
+        destination = self.client.get(
+            f"/api/materials/?topic={self.other_topic.id}"
+        ).json()
+        self.assertEqual(
+            [item["id"] for item in destination],
+            [self.other_doc.id, self.first.id],
+        )
+        source = self.client.get(f"/api/materials/?topic={self.topic.id}").json()
+        self.assertEqual(
+            [item["id"] for item in source],
+            [self.third.id, self.second.id, fourth.id],
+        )
+
+    def test_reorder_rejects_incomplete_duplicate_or_foreign_orders(self):
+        original = {
+            material.id: material.order
+            for material in [self.first, self.second, self.third]
+        }
+        bad_orders = [
+            [self.first.id, self.second.id],
+            [self.first.id, self.first.id, self.second.id],
+            [
+                self.first.id,
+                self.second.id,
+                self.third.id,
+                self.other_doc.id,
+            ],
+            [
+                self.first.id,
+                self.second.id,
+                self.third.id,
+                self.stranger_doc.id,
+            ],
+        ]
+        for order in bad_orders:
+            response = self._reorder(order)
+            self.assertEqual(response.status_code, 400, response.content[:300])
+        for payload in [
+            {"topic": self.topic.id, "order": "nope"},
+            {"topic": "bad", "order": [self.first.id]},
+        ]:
+            response = self.client.post(
+                "/api/materials/reorder/",
+                data=json.dumps(payload),
+                content_type="application/json",
+            )
+            self.assertEqual(response.status_code, 400, response.content[:300])
+        for material in [self.first, self.second, self.third]:
+            material.refresh_from_db()
+            self.assertEqual(material.order, original[material.id])
+
+    def test_reorder_only_allows_own_topic(self):
+        response = self._reorder(
+            [self.stranger_doc.id], topic=self.stranger_topic.id
+        )
+        self.assertEqual(response.status_code, 404, response.content[:300])
+        self.stranger_doc.refresh_from_db()
+        self.assertEqual(self.stranger_doc.order, 0)
+        response = self._reorder(
+            [self.first.id, self.second.id, self.third.id], topic=999999
+        )
+        self.assertEqual(response.status_code, 404, response.content[:300])
+
+    def test_order_cannot_be_patched_directly(self):
+        response = self.client.patch(
+            f"/api/materials/{self.first.id}/",
+            data=json.dumps({"order": 99}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200, response.content[:300])
+        self.first.refresh_from_db()
+        self.assertEqual(self.first.order, 0)
+
+
