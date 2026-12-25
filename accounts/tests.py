@@ -306,7 +306,7 @@ class NavbarUiTests(TestCase):
         # Clearing must reset subjects too, not keep them selected.
         self.assertIn("setBubbleSelection({topics: [], materials: [], subjects: []});", js)
         response = self.client.get(reverse("dashboard"))
-        self.assertContains(response, "dashboard.js?v=45")
+        self.assertContains(response, "dashboard.js?v=46")
 
     def test_dashboard_drag_drop_supports_moving_docs_and_reordering_subjects(self):
         from django.conf import settings as dj_settings
@@ -339,9 +339,41 @@ class NavbarUiTests(TestCase):
         # topic so it can be dragged again.
         self.assertIn("event.clientY > lowest", js)
         self.assertIn("sourceTopicId: Number(li.dataset.topicId)", js)
+        # Touch devices have no HTML5 drag events, so a pointer-event layer
+        # long-presses items and reuses the same drop helpers.
+        for snippet in [
+            "setupTouchDrag",
+            "beginTouchDrag",
+            "TOUCH_LONG_PRESS_MS",
+            "touchmove",
+            "elementFromPoint",
+        ]:
+            self.assertIn(snippet, js)
+        # Auto-scroll keeps off-screen drop targets reachable during a drag,
+        # and cross-topic moves are guarded against racing a concurrent
+        # reorder. Indicator cleanup is tracked per drag instead of sweeping
+        # the whole document on every dragover.
+        for snippet in [
+            "startDragAutoScroll",
+            "stopDragAutoScroll",
+            "noteDragPointerPosition",
+            "materialMoveSaving",
+            'document.body.classList.add("drag-active")',
+            "trackSubjectIndicator",
+            "trackMaterialIndicator",
+        ]:
+            self.assertIn(snippet, js)
+        for snippet in [
+            ".touch-drag-ghost",
+            "body.drag-active",
+            ".drop-landing",
+            "@media (hover: none)",
+            "@media (prefers-reduced-motion: reduce)",
+        ]:
+            self.assertIn(snippet, css)
         response = self.client.get(reverse("dashboard"))
-        self.assertContains(response, "dashboard.js?v=45")
-        self.assertContains(response, "ui-refresh.css?v=20")
+        self.assertContains(response, "dashboard.js?v=46")
+        self.assertContains(response, "ui-refresh.css?v=22")
 
     def test_dashboard_drag_drop_reorders_documents_within_a_topic(self):
         from django.conf import settings as dj_settings
@@ -359,11 +391,15 @@ class NavbarUiTests(TestCase):
             "material-drop-after",
             "targetRow.nextElementSibling",
             "materialRowsIn(topicCard)",
+            "showTopicDropState",
+            "touchTopicFromCard",
+            "pulseDropLanding",
         ]:
             self.assertIn(snippet, js)
         for snippet in [
             ".material-list li.material-row.material-drop-before",
             ".material-list li.material-row.material-drop-after",
+            ".material-list li.material-row.drop-landing",
         ]:
             self.assertIn(snippet, css)
 
@@ -389,8 +425,8 @@ class NavbarUiTests(TestCase):
         self.assertContains(response, 'class="topic-edit btn btn-ghost btn-sm"')
         self.assertContains(response, 'class="topic-rename-form hidden" hidden')
         self.assertContains(response, 'class="topic-rename-input"')
-        self.assertContains(response, "dashboard.js?v=45")
-        self.assertContains(response, "ui-refresh.css?v=20")
+        self.assertContains(response, "dashboard.js?v=46")
+        self.assertContains(response, "ui-refresh.css?v=22")
         self.assertContains(response, "polish.css?v=3")
         self.assertContains(response, "responsive.css?v=5")
 

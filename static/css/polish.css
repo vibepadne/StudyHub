@@ -130,7 +130,9 @@ input[type="submit"]:disabled {
 }
 
 .topic-composer-toggle:hover .topic-composer-chevron,
-.topic-add-toggle:hover .topic-add-chevron {
+.topic-composer-toggle:focus-visible .topic-composer-chevron,
+.topic-add-toggle:hover .topic-add-chevron,
+.topic-add-toggle:focus-visible .topic-add-chevron {
   color: var(--ui-accent);
 }
 

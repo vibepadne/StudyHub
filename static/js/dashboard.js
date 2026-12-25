@@ -18,6 +18,155 @@ const state = {
 let subjectDragJustEnded = 0;
 let subjectOrderSaving = false;
 let materialOrderSaving = false;
+// Cross-topic moves PATCH a different endpoint than reorders; guard both so
+// a move and a reorder cannot interleave and resurrect stale row positions.
+let materialMoveSaving = false;
+// Browsers may synthesize a click right after a drag ends; suppress opening
+// the subject for that window only.
+const DRAG_CLICK_SUPPRESS_MS = 300;
+// Elements currently showing a drop indicator, so per-dragover cleanup only
+// touches those nodes instead of sweeping the whole document.
+let activeSubjectIndicators = [];
+let activeMaterialIndicators = [];
+
+// ---- Shared drag lifecycle -------------------------------------------------
+// The HTML5 drag events (mouse) and the touch pointer layer below both go
+// through these helpers, so state setup, indicators and cleanup are identical
+// no matter which input started the drag.
+
+function trackSubjectIndicator(element, className) {
+  element.classList.add(className);
+  activeSubjectIndicators.push([element, className]);
+}
+
+function trackMaterialIndicator(element, className) {
+  element.classList.add(className);
+  activeMaterialIndicators.push([element, className]);
+}
+
+function clearSubjectDropIndicators() {
+  activeSubjectIndicators.forEach(([element, className]) =>
+    element.classList.remove(className)
+  );
+  activeSubjectIndicators = [];
+}
+
+function clearMaterialDropIndicators() {
+  activeMaterialIndicators.forEach(([element, className]) =>
+    element.classList.remove(className)
+  );
+  activeMaterialIndicators = [];
+}
+
+function beginSubjectDrag(card) {
+  if (subjectOrderSaving) return false;
+  const id = Number(card.dataset.subjectId);
+  const subject = state.subjects.find((item) => item.id === id);
+  if (!subject) return false;
+  state.draggedSubject = { id: subject.id, previousSubjects: [...state.subjects] };
+  document.body.classList.add("drag-active");
+  startDragAutoScroll();
+  return true;
+}
+
+function endSubjectDrag(card) {
+  state.draggedSubject = null;
+  card?.classList.remove("is-dragging");
+  clearSubjectDropIndicators();
+  document.body.classList.remove("drag-active");
+  stopDragAutoScroll();
+}
+
+function beginMaterialDrag(li) {
+  if (materialOrderSaving || materialMoveSaving) return false;
+  if (!Number(li.dataset.materialId)) return false;
+  // Read the current topic from the li itself: a document may be moved
+  // more than once without a reload, so the closure's original topicId
+  // would be stale and reject valid subsequent moves.
+  state.draggedMaterial = {
+    materialId: Number(li.dataset.materialId),
+    sourceTopicId: Number(li.dataset.topicId),
+    subjectId: li.dataset.subjectId,
+  };
+  document.body.classList.add("drag-active");
+  startDragAutoScroll();
+  return true;
+}
+
+function endMaterialDrag(li) {
+  state.draggedMaterial = null;
+  li?.classList.remove("is-dragging");
+  clearMaterialDropIndicators();
+  document.body.classList.remove("drag-active");
+  stopDragAutoScroll();
+}
+
+// ---- Auto-scroll during drag -----------------------------------------------
+// When the pointer (mouse during HTML5 drags, finger during touch drags)
+// enters an edge band of the viewport, scroll the window so off-screen drop
+// targets become reachable. The dashboard scrolls with the window; the top
+// band starts below the fixed navbar, since nothing under it can be a target.
+const DRAG_AUTOSCROLL_EDGE = 48;
+const DRAG_AUTOSCROLL_MAX_SPEED = 16; // px per frame at the very edge
+let dragAutoScrollFrame = 0;
+let dragAutoScrollPoint = null;
+
+function noteDragPointerPosition(event) {
+  dragAutoScrollPoint = { x: event.clientX, y: event.clientY };
+}
+
+function dragAutoScrollTopEdge() {
+  const nav = document.querySelector(".navbar");
+  const navBottom = nav ? nav.getBoundingClientRect().bottom : 0;
+  return Math.max(DRAG_AUTOSCROLL_EDGE, navBottom + 12);
+}
+
+function startDragAutoScroll() {
+  if (dragAutoScrollFrame) return;
+  const step = () => {
+    dragAutoScrollFrame = 0;
+    const point = dragAutoScrollPoint;
+    if (point) {
+      let delta = 0;
+      const topEdge = dragAutoScrollTopEdge();
+      if (point.y < topEdge) {
+        delta = -Math.ceil((1 - point.y / topEdge) * DRAG_AUTOSCROLL_MAX_SPEED);
+      } else if (point.y > window.innerHeight - DRAG_AUTOSCROLL_EDGE) {
+        const depth = point.y - (window.innerHeight - DRAG_AUTOSCROLL_EDGE);
+        delta = Math.ceil((depth / DRAG_AUTOSCROLL_EDGE) * DRAG_AUTOSCROLL_MAX_SPEED);
+      }
+      if (delta) {
+        window.scrollBy(0, delta);
+        // A still finger emits no pointermove while the list scrolls under
+        // it (HTML5 drags keep firing dragover), so re-run the hit test.
+        if (touchDrag?.active) moveTouchDrag(point.x, point.y);
+      }
+    }
+    dragAutoScrollFrame = requestAnimationFrame(step);
+  };
+  dragAutoScrollFrame = requestAnimationFrame(step);
+}
+
+function stopDragAutoScroll() {
+  if (dragAutoScrollFrame) cancelAnimationFrame(dragAutoScrollFrame);
+  dragAutoScrollFrame = 0;
+  dragAutoScrollPoint = null;
+}
+
+// Landing pulse: briefly rings the element that just received a drop.
+// Timer-based rather than animationend so the class cannot get stuck when
+// animations are disabled (prefers-reduced-motion).
+function pulseDropLanding(element) {
+  if (!element) return;
+  clearTimeout(element.dropLandingTimer);
+  element.classList.remove("drop-landing");
+  void element.offsetWidth; // restart the pulse if it is still running
+  element.classList.add("drop-landing");
+  element.dropLandingTimer = setTimeout(
+    () => element.classList.remove("drop-landing"),
+    650
+  );
+}
 
 function getBubbleSelection() {
   try {
@@ -307,24 +456,21 @@ function buildSubjectCard(s) {
       event.preventDefault();
       return;
     }
-    if (subjectOrderSaving) {
+    if (!beginSubjectDrag(card)) {
       event.preventDefault();
       return;
     }
-    state.draggedSubject = { id: s.id, previousSubjects: [...state.subjects] };
     event.dataTransfer.effectAllowed = "move";
     event.dataTransfer.setData("text/plain", `subject:${s.id}`);
     setTimeout(() => card.classList.add("is-dragging"), 0);
   });
   card.addEventListener("dragend", () => {
-    state.draggedSubject = null;
-    card.classList.remove("is-dragging");
-    clearSubjectDropIndicators();
+    endSubjectDrag(card);
     subjectDragJustEnded = Date.now();
   });
   card.addEventListener("click", () => {
     // A drag finishes with a click in some browsers; don't open the subject.
-    if (Date.now() - subjectDragJustEnded < 300) return;
+    if (Date.now() - subjectDragJustEnded < DRAG_CLICK_SUPPRESS_MS) return;
     openSubject(s);
   });
   // The card is a click target, so it must also work from the keyboard.
@@ -393,12 +539,6 @@ function renderSubjects() {
   if (initialSubject) openSubject(initialSubject, false);
 }
 
-function clearSubjectDropIndicators() {
-  document
-    .querySelectorAll(".subject-card.subject-drop-before, .subject-card.subject-drop-after")
-    .forEach((card) => card.classList.remove("subject-drop-before", "subject-drop-after"));
-}
-
 function syncSubjectsFromGrid() {
   const grid = document.getElementById("subjects-grid");
   if (!grid) return;
@@ -410,101 +550,123 @@ function syncSubjectsFromGrid() {
     .filter(Boolean);
 }
 
-function setupSubjectGridDragAndDrop() {
-  const grid = document.getElementById("subjects-grid");
-  if (!grid) return;
-  const dropTarget = (event) => {
-    const card = event.target?.closest?.(".subject-card:not(.optimistic-item)");
-    if (card && grid.contains(card)) return card;
-    // The pointer can also land in the small gap between cards. Resolve that
-    // to the nearest card so a drop in the gap still reorders in the drag
-    // direction instead of jumping to the end of the grid.
-    const draggedCard = state.draggedSubject
-      ? grid.querySelector(
-          `.subject-card[data-subject-id="${state.draggedSubject.id}"]`
-        )
-      : null;
-    const others = Array.from(
-      grid.querySelectorAll(".subject-card:not(.optimistic-item)")
-    ).filter((candidate) => candidate !== draggedCard);
-    if (!others.length) return null;
-    const rects = others.map((candidate) => ({
-      card: candidate,
-      rect: candidate.getBoundingClientRect(),
-    }));
-    const lowest = Math.max(...rects.map(({ rect }) => rect.bottom));
-    // Whitespace below every card is the "append at the end" zone.
-    if (event.clientY > lowest) return null;
-    let nearest = null;
-    let bestDistance = Infinity;
-    rects.forEach(({ card: candidate, rect }) => {
-      const dx = Math.max(rect.left - event.clientX, 0, event.clientX - rect.right);
-      const dy = Math.max(rect.top - event.clientY, 0, event.clientY - rect.bottom);
-      const distance = dx * dx + dy * dy;
-      if (distance < bestDistance) {
-        bestDistance = distance;
-        nearest = candidate;
-      }
-    });
-    return nearest;
-  };
-  grid.addEventListener("dragover", (event) => {
-    if (!state.draggedSubject) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
-    clearSubjectDropIndicators();
-    const draggedCard = grid.querySelector(
-      `.subject-card[data-subject-id="${state.draggedSubject.id}"]`
-    );
-    const target = dropTarget(event);
-    if (!target || !draggedCard) return;
-    if (target === draggedCard) return;
+// Resolve the card the pointer is over. The pointer can also land in the
+// small gap between cards: resolve that to the nearest card so a drop in the
+// gap still reorders in the drag direction instead of jumping to the end of
+// the grid. Accepts any {clientX, clientY, target}-like event so the touch
+// layer can reuse it.
+function subjectDropTarget(grid, event) {
+  const card = event.target?.closest?.(".subject-card:not(.optimistic-item)");
+  if (card && grid.contains(card)) return card;
+  const draggedCard = state.draggedSubject
+    ? grid.querySelector(
+        `.subject-card[data-subject-id="${state.draggedSubject.id}"]`
+      )
+    : null;
+  const others = Array.from(
+    grid.querySelectorAll(".subject-card:not(.optimistic-item)")
+  ).filter((candidate) => candidate !== draggedCard);
+  if (!others.length) return null;
+  const rects = others.map((candidate) => ({
+    card: candidate,
+    rect: candidate.getBoundingClientRect(),
+  }));
+  const lowest = Math.max(...rects.map(({ rect }) => rect.bottom));
+  // Whitespace below every card is the "append at the end" zone.
+  if (event.clientY > lowest) return null;
+  let nearest = null;
+  let bestDistance = Infinity;
+  rects.forEach(({ card: candidate, rect }) => {
+    const dx = Math.max(rect.left - event.clientX, 0, event.clientX - rect.right);
+    const dy = Math.max(rect.top - event.clientY, 0, event.clientY - rect.bottom);
+    const distance = dx * dx + dy * dy;
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      nearest = candidate;
+    }
+  });
+  return nearest;
+}
+
+// Shared by the grid dragover handler and the touch layer: clears previous
+// indicators and highlights where the dragged card would land.
+function showSubjectDropState(grid, event) {
+  if (!state.draggedSubject) return false;
+  clearSubjectDropIndicators();
+  const draggedCard = grid.querySelector(
+    `.subject-card[data-subject-id="${state.draggedSubject.id}"]`
+  );
+  const target = subjectDropTarget(grid, event);
+  if (!target || !draggedCard) return false;
+  if (target === draggedCard) return false;
+  const cards = Array.from(
+    grid.querySelectorAll(".subject-card:not(.optimistic-item)")
+  );
+  const draggedIndex = cards.indexOf(draggedCard);
+  const targetIndex = cards.indexOf(target);
+  // Direction-independent insertion: dropping on an earlier card puts the
+  // dragged card before it (up/left), dropping on a later card puts it
+  // after it (down/right). The whole target card is a valid drop zone.
+  trackSubjectIndicator(
+    target,
+    targetIndex < draggedIndex ? "subject-drop-before" : "subject-drop-after"
+  );
+  return true;
+}
+
+// Perform the drop: place the dragged card and persist the new order.
+// Returns true when the drop was handled.
+function dropSubjectOnGrid(grid, event) {
+  const dragged = state.draggedSubject;
+  if (!dragged) return false;
+  const draggedCard = grid.querySelector(
+    `.subject-card[data-subject-id="${dragged.id}"]`
+  );
+  const target = subjectDropTarget(grid, event);
+  clearSubjectDropIndicators();
+  if (!draggedCard) return false;
+  if (target === draggedCard) return false;
+  if (target) {
     const cards = Array.from(
       grid.querySelectorAll(".subject-card:not(.optimistic-item)")
     );
     const draggedIndex = cards.indexOf(draggedCard);
     const targetIndex = cards.indexOf(target);
-    // Direction-independent insertion: dropping on an earlier card puts the
-    // dragged card before it (up/left), dropping on a later card puts it
-    // after it (down/right). The whole target card is a valid drop zone.
-    target.classList.add(
-      targetIndex < draggedIndex ? "subject-drop-before" : "subject-drop-after"
-    );
+    if (targetIndex < draggedIndex) {
+      grid.insertBefore(draggedCard, target);
+    } else {
+      grid.insertBefore(draggedCard, target.nextSibling);
+    }
+  } else {
+    grid.appendChild(draggedCard);
+  }
+  pulseDropLanding(draggedCard);
+  syncSubjectsFromGrid();
+  state.draggedSubject = null;
+  const orderChanged = state.subjects.some(
+    (subject, index) => subject.id !== dragged.previousSubjects[index]?.id
+  );
+  if (orderChanged) persistSubjectOrder(dragged.previousSubjects);
+  return true;
+}
+
+function setupSubjectGridDragAndDrop() {
+  const grid = document.getElementById("subjects-grid");
+  if (!grid) return;
+  grid.addEventListener("dragover", (event) => {
+    if (!state.draggedSubject) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    showSubjectDropState(grid, event);
   });
   grid.addEventListener("dragleave", (event) => {
     if (!state.draggedSubject) return;
     if (!grid.contains(event.relatedTarget)) clearSubjectDropIndicators();
   });
   grid.addEventListener("drop", (event) => {
-    const dragged = state.draggedSubject;
-    if (!dragged) return;
+    if (!state.draggedSubject) return;
     event.preventDefault();
-    const draggedCard = grid.querySelector(
-      `.subject-card[data-subject-id="${dragged.id}"]`
-    );
-    const target = dropTarget(event);
-    clearSubjectDropIndicators();
-    if (!draggedCard || target === draggedCard) return;
-    if (target) {
-      const cards = Array.from(
-        grid.querySelectorAll(".subject-card:not(.optimistic-item)")
-      );
-      const draggedIndex = cards.indexOf(draggedCard);
-      const targetIndex = cards.indexOf(target);
-      if (targetIndex < draggedIndex) {
-        grid.insertBefore(draggedCard, target);
-      } else {
-        grid.insertBefore(draggedCard, target.nextSibling);
-      }
-    } else {
-      grid.appendChild(draggedCard);
-    }
-    syncSubjectsFromGrid();
-    state.draggedSubject = null;
-    const orderChanged = state.subjects.some(
-      (subject, index) => subject.id !== dragged.previousSubjects[index]?.id
-    );
-    if (orderChanged) persistSubjectOrder(dragged.previousSubjects);
+    dropSubjectOnGrid(grid, event);
   });
 }
 
@@ -986,26 +1148,20 @@ function materialListItem(m, topicId, topicCard) {
     <label class="bubble-material-check" title="Select document for Bubble Share"><input type="checkbox" class="bubble-material-select" aria-label="Select document"></label>
     <a href="/viewer/topic/${topicId}/?material=${m.id}" draggable="false"><span class="file-chip">${esc(m.file_type)}</span> ${esc(m.title)}</a>`;
   li.addEventListener("dragstart", (event) => {
-    if (materialOrderSaving || event.target?.closest?.("input")) {
+    if (event.target?.closest?.("input")) {
       event.preventDefault();
       return;
     }
-    // Read the current topic from the row itself: a document may be moved
-    // more than once without a reload, so the closure's original topicId
-    // would be stale and reject valid subsequent moves.
-    state.draggedMaterial = {
-      materialId: Number(li.dataset.materialId),
-      sourceTopicId: Number(li.dataset.topicId),
-      subjectId: li.dataset.subjectId,
-    };
+    if (!beginMaterialDrag(li)) {
+      event.preventDefault();
+      return;
+    }
     event.dataTransfer.effectAllowed = "move";
     event.dataTransfer.setData("text/plain", `material:${li.dataset.materialId}`);
     setTimeout(() => li.classList.add("is-dragging"), 0);
   });
   li.addEventListener("dragend", () => {
-    state.draggedMaterial = null;
-    li.classList.remove("is-dragging");
-    clearMaterialDropIndicators();
+    endMaterialDrag(li);
   });
   const materialSelect = li.querySelector(".bubble-material-select");
   materialSelect.dataset.materialId = m.id;
@@ -1031,17 +1187,6 @@ function materialListItem(m, topicId, topicCard) {
     syncDashboardCheckboxes();
   });
   return li;
-}
-
-function clearMaterialDropIndicators() {
-  document
-    .querySelectorAll(".topic-card.material-drop-target")
-    .forEach((card) => card.classList.remove("material-drop-target"));
-  document
-    .querySelectorAll(".material-row.material-drop-before, .material-row.material-drop-after")
-    .forEach((row) =>
-      row.classList.remove("material-drop-before", "material-drop-after")
-    );
 }
 
 function materialRowsIn(topicCard) {
@@ -1074,8 +1219,12 @@ function planMaterialReorder(topicCard, event, dragged) {
   } else if (targetRow === draggedRow) {
     return null;
   } else {
-    // Pointer is over the topic header, a gap or list padding: insert above
-    // the first row whose middle is below the pointer, otherwise at the end.
+    // Pointer is over the topic header, a gap or list padding: there is no
+    // hovered row to compare indexes with, so find the insertion slot by
+    // position — above the first row whose middle is below the pointer,
+    // otherwise at the end. Resolving to a "nearest" row and comparing
+    // indexes would be wrong here: with the dragged row at the top of the
+    // list the nearest row is the one after it, which would move it down.
     const others = rows.filter((row) => row !== draggedRow);
     if (!others.length) return null;
     const nextRow = others.find((row) => {
@@ -1100,7 +1249,7 @@ function planMaterialReorder(topicCard, event, dragged) {
 
 function resolveMaterialDrop(topicCard, topic, event) {
   const dragged = state.draggedMaterial;
-  if (!dragged || materialOrderSaving) return null;
+  if (!dragged || materialOrderSaving || materialMoveSaving) return null;
   if (Number(dragged.subjectId) !== Number(topic.subject)) return null;
   if (Number(dragged.sourceTopicId) === Number(topic.id)) {
     return planMaterialReorder(topicCard, event, dragged);
@@ -1108,20 +1257,30 @@ function resolveMaterialDrop(topicCard, topic, event) {
   return { kind: "move" };
 }
 
+// Shared by the topic drop-zone handlers and the touch layer: resolves the
+// plan and shows the matching indicator (whole-topic highlight for a
+// cross-topic move, insertion line for a same-topic reorder).
+function showTopicDropState(topicCard, topic, event) {
+  const plan = resolveMaterialDrop(topicCard, topic, event);
+  if (!plan) return null;
+  clearMaterialDropIndicators();
+  if (plan.kind === "move") {
+    trackMaterialIndicator(topicCard, "material-drop-target");
+  } else if (!plan.noChange && plan.indicatorRow) {
+    trackMaterialIndicator(
+      plan.indicatorRow,
+      plan.placement === "before" ? "material-drop-before" : "material-drop-after"
+    );
+  }
+  return plan;
+}
+
 function setupTopicDropZone(topicCard, topic) {
   const showDropState = (event) => {
-    const plan = resolveMaterialDrop(topicCard, topic, event);
+    const plan = showTopicDropState(topicCard, topic, event);
     if (!plan) return null;
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
-    clearMaterialDropIndicators();
-    if (plan.kind === "move") {
-      topicCard.classList.add("material-drop-target");
-    } else if (!plan.noChange && plan.indicatorRow) {
-      plan.indicatorRow.classList.add(
-        plan.placement === "before" ? "material-drop-before" : "material-drop-after"
-      );
-    }
     return plan;
   };
   topicCard.addEventListener("dragenter", (event) => {
@@ -1170,6 +1329,7 @@ function reorderMaterialInTopic(topicCard, topic, dragged, plan) {
     Number(row.dataset.materialId)
   );
   if (nextIds.join(",") === previousIds.join(",")) return;
+  pulseDropLanding(draggedRow);
   persistMaterialOrder(
     topic,
     nextIds,
@@ -1280,12 +1440,16 @@ async function moveMaterialToTopic(dragged, destinationTopic) {
   ensureMaterialEmptyState(sourceCard);
   ensureMaterialEmptyState(destinationCard);
 
+  // A live move must not race a concurrent reorder (or vice versa): the flag
+  // blocks new drags and drop planning until the PATCH settles.
+  materialMoveSaving = true;
   try {
     await api(`${API}/materials/${materialId}/`, {
       method: "PATCH",
       headers: { ...opts_headers(), "Content-Type": "application/json" },
       body: JSON.stringify({ topic: destinationTopicId }),
     });
+    pulseDropLanding(row);
     showInstantToast(`Moved "${title}" to ${destinationTopic.name}`);
   } catch (err) {
     if (originalNextSibling && originalNextSibling.parentNode === originalParent) {
@@ -1301,7 +1465,286 @@ async function moveMaterialToTopic(dragged, destinationTopic) {
     ensureMaterialEmptyState(sourceCard);
     ensureMaterialEmptyState(destinationCard);
     showInstantToast(`Could not move document: ${err.message}`, "error");
+  } finally {
+    materialMoveSaving = false;
   }
+}
+
+// ---- Touch dragging ---------------------------------------------------------
+// HTML5 drag events never fire for touch input, so reordering and moving
+// used to be desktop-only. This pointer-event layer mirrors the mouse flow:
+// long-press an item (or press its drag handle) to lift it, drag to see the
+// same drop indicators, and release to drop. It reuses the shared
+// planning/indicator/persist helpers, so mouse and touch behave identically.
+// Touch only: pens and mice already drive the HTML5 drag events.
+
+const TOUCH_LONG_PRESS_MS = 280;
+const TOUCH_MOVE_CANCEL_PX = 10;
+
+let touchDrag = null;
+
+// A drag only starts from "dead" card/row areas (or the drag handle):
+// controls, links and forms keep their native touch behavior.
+function touchDragExcludedTarget(target) {
+  return !!target?.closest?.("input, a, button, label, textarea, select, form");
+}
+
+function touchDragHandle(target) {
+  return target?.closest?.(".subject-drag-handle, .material-drag-handle") || null;
+}
+
+function touchDragHit(x, y) {
+  // Touch pointers implicitly capture to their start element, so event.target
+  // is useless while dragging: hit-test with elementFromPoint instead and
+  // feed the shared helpers a {clientX, clientY, target}-shaped object.
+  const element = document.elementFromPoint(x, y);
+  if (!element) return null;
+  return { clientX: x, clientY: y, target: element };
+}
+
+// The drop-zone handlers close over their topic object; the touch layer
+// hit-tests by position, so reconstruct it from the card's dataset.
+function touchTopicFromCard(topicCard) {
+  return {
+    id: Number(topicCard.dataset.topicId),
+    subject: Number(topicCard.dataset.subjectId),
+    name: topicCard.querySelector(".topic-name")?.textContent.trim() || "topic",
+  };
+}
+
+function positionTouchDragGhost(ghost, rect, x, y) {
+  // Hover the ghost just above the finger so the finger never hides the
+  // drop indicator, tilted like a card being picked up. Keep it on screen
+  // when the finger is near the top edge.
+  const left = Math.round(x - rect.width / 2);
+  const top = Math.round(Math.max(4, y - rect.height - 18));
+  ghost.style.transform =
+    `translate(${left}px, ${top}px) rotate(2.5deg) scale(1.03)`;
+}
+
+function createTouchDragGhost(element, x, y) {
+  const rect = element.getBoundingClientRect();
+  const ghost = element.cloneNode(true);
+  ghost.classList.remove(
+    "is-dragging",
+    "subject-drop-before",
+    "subject-drop-after",
+    "material-drop-before",
+    "material-drop-after",
+    "material-drop-target"
+  );
+  ghost.style.width = `${rect.width}px`;
+  // Row styling lives on ".material-list ..." descendant rules, so keep the
+  // clone inside a list instead of mirroring them onto a detached <li>.
+  let node = ghost;
+  if (ghost.classList.contains("material-row")) {
+    node = document.createElement("ul");
+    node.className = "material-list";
+    node.appendChild(ghost);
+  }
+  node.classList.add("touch-drag-ghost");
+  // Purely visual: keep it out of focus order, the accessibility tree and
+  // any document-wide lookups made during the drag.
+  node.removeAttribute("id");
+  node.setAttribute("aria-hidden", "true");
+  node.inert = true;
+  document.body.appendChild(node);
+  positionTouchDragGhost(node, rect, x, y);
+  return node;
+}
+
+function moveTouchDrag(x, y) {
+  if (!touchDrag?.active) return;
+  if (touchDrag.ghost) positionTouchDragGhost(touchDrag.ghost, touchDrag.ghostRect, x, y);
+  noteDragPointerPosition({ clientX: x, clientY: y });
+  const hit = touchDragHit(x, y);
+  if (touchDrag.kind === "subject") {
+    const grid = document.getElementById("subjects-grid");
+    if (grid) {
+      showSubjectDropState(grid, hit || { clientX: x, clientY: y, target: null });
+    }
+    return;
+  }
+  const topicCard = hit?.target?.closest?.(".topic-card");
+  if (topicCard) {
+    showTopicDropState(topicCard, touchTopicFromCard(topicCard), hit);
+  } else {
+    clearMaterialDropIndicators();
+  }
+}
+
+function beginTouchDrag(event) {
+  if (!touchDrag || touchDrag.active) return;
+  const element = touchDrag.element;
+  const started =
+    touchDrag.kind === "subject"
+      ? beginSubjectDrag(element)
+      : beginMaterialDrag(element);
+  if (!started) {
+    touchDrag = null;
+    return;
+  }
+  touchDrag.active = true;
+  touchDrag.ghostRect = element.getBoundingClientRect();
+  touchDrag.ghost = createTouchDragGhost(element, event.clientX, event.clientY);
+  element.classList.add("is-dragging");
+  // Light haptic "picked it up" cue where the device supports it.
+  navigator.vibrate?.(12);
+  beginTouchClickGuard();
+  moveTouchDrag(event.clientX, event.clientY);
+}
+
+// Swallow the click mobile browsers synthesize from the release gesture, so
+// dropping on a link or card does not navigate. Kept for a short window after
+// the drag ends because that click can arrive just after pointerup.
+let touchClickSwallow = null;
+
+function beginTouchClickGuard() {
+  if (touchClickSwallow) return;
+  touchClickSwallow = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  document.addEventListener("click", touchClickSwallow, true);
+}
+
+function endTouchClickGuard() {
+  const swallow = touchClickSwallow;
+  if (!swallow) return;
+  touchClickSwallow = null;
+  setTimeout(
+    () => document.removeEventListener("click", swallow, true),
+    DRAG_CLICK_SUPPRESS_MS
+  );
+}
+
+function onTouchDragPointerDown(event) {
+  if (event.pointerType !== "touch") return; // mouse/pen use HTML5 drag events
+  if (touchDrag) return;
+  const target = event.target;
+  if (touchDragExcludedTarget(target)) return;
+  const card = target.closest?.(".subject-card:not(.optimistic-item)");
+  const row = card ? null : target.closest?.(".material-row");
+  const element = card || row;
+  if (!element) return;
+  if (card && subjectOrderSaving) return;
+  if (row && (materialOrderSaving || materialMoveSaving)) return;
+  // The grip is an explicit drag affordance (and opts out of browser
+  // panning via touch-action), so it lifts at once; everywhere else the
+  // drag only starts after a hold, leaving plain swipes free to scroll.
+  const handle = touchDragHandle(target);
+  const immediate = !!handle && element.contains(handle);
+  touchDrag = {
+    kind: card ? "subject" : "material",
+    element,
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    active: false,
+    ghost: null,
+    ghostRect: null,
+    timer: setTimeout(
+      () => beginTouchDrag(event),
+      immediate ? 0 : TOUCH_LONG_PRESS_MS
+    ),
+  };
+}
+
+function onTouchDragPointerMove(event) {
+  if (!touchDrag || event.pointerId !== touchDrag.pointerId) return;
+  if (!touchDrag.active) {
+    const dx = event.clientX - touchDrag.startX;
+    const dy = event.clientY - touchDrag.startY;
+    if (dx * dx + dy * dy > TOUCH_MOVE_CANCEL_PX * TOUCH_MOVE_CANCEL_PX) {
+      // Moved before the long-press elapsed: that gesture is a scroll.
+      clearTimeout(touchDrag.timer);
+      touchDrag = null;
+    }
+    return;
+  }
+  moveTouchDrag(event.clientX, event.clientY);
+}
+
+function onTouchDragPointerUp(event) {
+  if (!touchDrag || event.pointerId !== touchDrag.pointerId) return;
+  if (!touchDrag.active) {
+    clearTimeout(touchDrag.timer);
+    touchDrag = null;
+    return;
+  }
+  const hit = touchDragHit(event.clientX, event.clientY);
+  if (touchDrag.kind === "subject") {
+    const grid = document.getElementById("subjects-grid");
+    if (grid && hit) dropSubjectOnGrid(grid, hit);
+    endSubjectDrag(touchDrag.element);
+  } else {
+    const dragged = state.draggedMaterial ? { ...state.draggedMaterial } : null;
+    const topicCard = hit?.target?.closest?.(".topic-card");
+    if (dragged && topicCard) {
+      const topic = touchTopicFromCard(topicCard);
+      const plan = resolveMaterialDrop(topicCard, topic, hit);
+      if (plan?.kind === "move") {
+        moveMaterialToTopic(dragged, topic);
+      } else if (plan && !plan.noChange) {
+        reorderMaterialInTopic(topicCard, topic, dragged, plan);
+      }
+    }
+    endMaterialDrag(touchDrag.element);
+  }
+  cleanupTouchDrag();
+}
+
+function onTouchDragPointerCancel(event) {
+  if (!touchDrag || event.pointerId !== touchDrag.pointerId) return;
+  if (!touchDrag.active) {
+    clearTimeout(touchDrag.timer);
+    touchDrag = null;
+    return;
+  }
+  if (touchDrag.kind === "subject") {
+    endSubjectDrag(touchDrag.element);
+  } else {
+    endMaterialDrag(touchDrag.element);
+  }
+  cleanupTouchDrag();
+}
+
+function cleanupTouchDrag() {
+  touchDrag?.ghost?.remove();
+  touchDrag = null;
+  endTouchClickGuard();
+}
+
+function setupTouchDrag() {
+  // Feed the auto-scroll loop during HTML5 (mouse) drags as well. Leaving
+  // the window drops the last point so the loop cannot keep scrolling
+  // against a pointer that is no longer over the page.
+  document.addEventListener("dragover", (event) => {
+    if (state.draggedSubject || state.draggedMaterial) {
+      noteDragPointerPosition(event);
+    }
+  });
+  document.addEventListener("dragleave", (event) => {
+    if (!event.relatedTarget) dragAutoScrollPoint = null;
+  });
+  if (!window.PointerEvent) return;
+  document.addEventListener("pointerdown", onTouchDragPointerDown);
+  document.addEventListener("pointermove", onTouchDragPointerMove);
+  document.addEventListener("pointerup", onTouchDragPointerUp);
+  document.addEventListener("pointercancel", onTouchDragPointerCancel);
+  // Android fires contextmenu on any long-press; it must not pop up over a
+  // drag that is being held or is in progress.
+  document.addEventListener("contextmenu", (event) => {
+    if (touchDrag) event.preventDefault();
+  });
+  // A live touch drag owns the gesture: keep the page from scrolling under it.
+  document.addEventListener(
+    "touchmove",
+    (event) => {
+      if (touchDrag?.active) event.preventDefault();
+    },
+    { passive: false }
+  );
 }
 
 async function sendUploadChunk(sessionId, blob, offset) {
@@ -1829,6 +2272,7 @@ window.addEventListener("pageshow", (event) => {
 });
 
 setupSubjectGridDragAndDrop();
+setupTouchDrag();
 loadSubjects();
 updateBubbleShare();
 syncDashboardCheckboxes();

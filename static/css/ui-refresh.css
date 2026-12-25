@@ -1168,6 +1168,7 @@ body.viewer-page .flash-message {
   opacity: 0.45;
   transform: none !important;
   cursor: grabbing;
+  box-shadow: 0 0 0 2px var(--ui-accent-soft), var(--shadow-lift);
 }
 
 .subject-card.subject-drop-before {
@@ -1178,6 +1179,86 @@ body.viewer-page .flash-message {
 .subject-card.subject-drop-after {
   border-bottom-color: var(--ui-accent) !important;
   box-shadow: inset 0 -3px 0 var(--ui-accent), var(--shadow-lift);
+}
+
+/* Topic highlights animate instead of snapping. Document rows already
+   transition background/box-shadow (style.css); subject cards transition
+   box-shadow/border-color there as well. */
+.topic-card {
+  transition-property: box-shadow, background-color, border-color;
+  transition-duration: 0.16s;
+  transition-timing-function: ease;
+}
+
+/* While anything is being dragged: no accidental text selection, a grabbing
+   cursor everywhere, and no hover lift/highlight competing with the
+   drop-position feedback. Drop-indicator elements keep their own styling. */
+body.drag-active {
+  cursor: grabbing;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body.drag-active .subject-card:hover {
+  transform: none;
+}
+
+body.drag-active .subject-card:hover::after {
+  opacity: 0;
+}
+
+body.drag-active
+  .material-list
+  li.material-row:hover:not(.material-drop-before):not(.material-drop-after):not(.is-dragging) {
+  background: transparent;
+  box-shadow: none;
+}
+
+/* Elevated clone that follows the finger on the touch path. It is a direct
+   child of <body>; rows keep their ".material-list" styling because the
+   clone is nested in a list (see createTouchDragGhost). */
+body > .touch-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  margin: 0;
+  pointer-events: none;
+  z-index: 100;
+  will-change: transform;
+  transition: none;
+  box-shadow: var(--shadow-lift), 0 18px 44px rgba(0, 0, 0, 0.3);
+}
+
+ul.material-list.touch-drag-ghost {
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-line);
+  border-radius: 9px;
+}
+
+/* Brief ring around whatever just received a drop. */
+@keyframes drop-landing {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--ui-accent) 45%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 14px transparent;
+  }
+}
+
+.subject-card.drop-landing,
+.material-list li.material-row.drop-landing {
+  animation: drop-landing 0.5s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .topic-card {
+    transition-duration: 0.01ms;
+  }
+
+  .subject-card.drop-landing,
+  .material-list li.material-row.drop-landing {
+    animation: none;
+  }
 }
 
 /* Subject panel */
@@ -1389,6 +1470,7 @@ body.viewer-page .flash-message {
 .material-list li.is-dragging {
   opacity: 0.4;
   cursor: grabbing;
+  box-shadow: 0 0 0 2px var(--ui-accent-soft);
 }
 
 .topic-card.material-drop-target {
@@ -1405,6 +1487,35 @@ body.viewer-page .flash-message {
 .material-list li.material-row.material-drop-after {
   background: color-mix(in srgb, var(--ui-accent) 8%, transparent);
   box-shadow: inset 0 -2px 0 var(--ui-accent);
+}
+
+/* Touch devices: HTML5 drag events never fire there, so the long-press
+   pointer layer in dashboard.js drives dragging. Keep long-press from
+   selecting text or popping the iOS callout, let handles own their gesture,
+   and expand the small handles into comfortable touch targets. */
+@media (hover: none) {
+  .subject-card,
+  .material-list li.material-row {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .subject-drag-handle,
+  .material-drag-handle {
+    touch-action: none;
+  }
+
+  .material-drag-handle {
+    position: relative;
+  }
+
+  .subject-card .subject-drag-handle::before,
+  .material-drag-handle::before {
+    content: "";
+    position: absolute;
+    inset: -10px;
+  }
 }
 
 .upload-form {
@@ -3398,7 +3509,15 @@ kbd,
 [data-theme="light"] .ai-tab,
 [data-theme="light"] .ai-dock-toggle,
 [data-theme="light"] .hero-trust-sep,
-[data-theme="light"] .footer p::before {
+[data-theme="light"] .footer p::before,
+[data-theme="light"] .topic-composer-toggle:hover .topic-composer-title,
+[data-theme="light"] .topic-composer-toggle:focus-visible .topic-composer-title,
+[data-theme="light"] .topic-composer-toggle:hover .topic-composer-chevron,
+[data-theme="light"] .topic-composer-toggle:focus-visible .topic-composer-chevron,
+[data-theme="light"] .topic-add-toggle:hover .topic-add-label,
+[data-theme="light"] .topic-add-toggle:focus-visible .topic-add-label,
+[data-theme="light"] .topic-add-toggle:hover .topic-add-chevron,
+[data-theme="light"] .topic-add-toggle:focus-visible .topic-add-chevron {
   color: #5b6d00;
 }
 

@@ -2891,7 +2891,7 @@ class GoogleDriveTests(TestCase):
 
         self.client.force_login(self.sender)
         page = self.client.get(reverse("dashboard"))
-        self.assertContains(page, "js/dashboard.js?v=45")
+        self.assertContains(page, "js/dashboard.js?v=46")
         self.assertNotContains(page, "accounts.google.com/gsi/client")
         # Google Picker validates restricted keys against the embedding
         # page's Referer; Django's default same-origin header breaks it.
